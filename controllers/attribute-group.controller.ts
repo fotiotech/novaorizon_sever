@@ -91,18 +91,31 @@ export async function createAttributeGroup(
     });
   }
 
-  const newGroup = await AttributeGroup.findOneAndUpdate(
-    { name },
-    {
-      code,
-      name,
-      parentId: parentId ? parentId : undefined,
-      sortOrder: sortOrder ?? 0,
-    },
-    { upsert: true, new: true, lean: true },
-  );
+  const normalizedCode = String(code).trim();
+  const normalizedName = String(name).trim();
 
-  if (!newGroup) throw new AppError("Failed to create group", 500);
+  if (await AttributeGroup.exists({ code: normalizedCode })) {
+    throw new AppError("A group with this code already exists", 409);
+  }
+
+  let parentObjectId: mongoose.Types.ObjectId | null = null;
+  if (parentId) {
+    if (!mongoose.Types.ObjectId.isValid(String(parentId))) {
+      throw new ValidationError({ parentId: ["Invalid parent group"] });
+    }
+    parentObjectId = new mongoose.Types.ObjectId(String(parentId));
+    if (!(await AttributeGroup.exists({ _id: parentObjectId }))) {
+      throw new ValidationError({ parentId: ["Parent group not found"] });
+    }
+  }
+
+  const newGroup = await AttributeGroup.create({
+    code: normalizedCode,
+    name: normalizedName,
+    parentId: parentObjectId,
+    sortOrder: Number(sortOrder) || 0,
+  });
+
   res.status(201).json({ data: serializeGroup(newGroup) });
 }
 

@@ -86,7 +86,7 @@ AttributeGroupSchema.pre("findOneAndUpdate", async function (
   if (!newParentId) return next();
 
   const docId = this.getQuery()._id;
-  if (!docId) return next(new Error("Document _id missing in query."));
+  if (!docId) return next();
 
   try {
     const model = this.model as AttributeGroupModel;
