@@ -54,51 +54,39 @@ const AttributeGroupSchema = new Schema<IAttributeGroup, AttributeGroupModel>(
 AttributeGroupSchema.index({ parentId: 1, sortOrder: 1 });
 
 // ── Cycle check on save
-AttributeGroupSchema.pre("save", async function (
-  this: AttributeGroupDoc,
-  next: any,
-) {
-  if (!this.parentId) return next();
-  try {
-    const cycleDetected = await checkForCycle(
-      this.constructor as AttributeGroupModel,
-      this._id,
-      this.parentId,
-    );
-    if (cycleDetected) {
-      return next(new Error("Cycle detected in parent_id hierarchy."));
-    }
-    next();
-  } catch (error) {
-    next(error as Error);
-  }
-} as any);
+AttributeGroupSchema.pre("save", async function (this: AttributeGroupDoc) {
+  if (!this.parentId) return;
 
-AttributeGroupSchema.pre("findOneAndUpdate", async function (
-  this: any,
-  next: any,
-) {
+  const cycleDetected = await checkForCycle(
+    this.constructor as AttributeGroupModel,
+    this._id,
+    this.parentId,
+  );
+
+  if (cycleDetected) {
+    throw new Error("Cycle detected in parent_id hierarchy.");
+  }
+});
+
+AttributeGroupSchema.pre("findOneAndUpdate", async function (this: any) {
   const update = this.getUpdate() as mongoose.UpdateQuery<IAttributeGroup>;
   if (!update || (update.parentId === undefined && !update.$set?.parentId)) {
-    return next();
+    return;
   }
+
   const newParentId = update.$set?.parentId ?? update.parentId;
-  if (!newParentId) return next();
+  if (!newParentId) return;
 
   const docId = this.getQuery()._id;
-  if (!docId) return next();
+  if (!docId) return;
 
-  try {
-    const model = this.model as AttributeGroupModel;
-    const cycleDetected = await checkForCycle(model, docId, newParentId);
-    if (cycleDetected) {
-      return next(new Error("Cycle detected in parent_id hierarchy."));
-    }
-    next();
-  } catch (error) {
-    next(error as Error);
+  const model = this.model as AttributeGroupModel;
+  const cycleDetected = await checkForCycle(model, docId, newParentId);
+
+  if (cycleDetected) {
+    throw new Error("Cycle detected in parent_id hierarchy.");
   }
-} as any);
+});
 
 const AttributeGroup: AttributeGroupModel =
   (mongoose.models.AttributeGroup as AttributeGroupModel | undefined) ??
