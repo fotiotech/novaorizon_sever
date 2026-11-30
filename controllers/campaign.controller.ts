@@ -367,7 +367,7 @@ export async function sendCampaignBatch(
     }).lean();
     if (existing) continue;
 
-    const unsubscribeUrl = `${SITE_URL}/newsletter/unsubscribe?token=${encodeURIComponent(sub.unsubscribeToken || "")}`;
+    const unsubscribeUrl = `${SITE_URL}/unsubscribe?token=${encodeURIComponent(sub.unsubscribeToken || "")}`;
     const ctx: RenderContext = {
       email: sub.email,
       phone: sub.phone,
