@@ -16,6 +16,7 @@ export interface IHeroContent {
   imageUrl: string;
   cta_text: string;
   cta_link: string;
+  imagePosition: "behind" | "above";
   trustBadges: ITrustBadge[];
   created_at: Date;
   updated_at: Date;
@@ -78,6 +79,11 @@ const HeroContentSchema = new Schema<IHeroContent, HeroContentModel>({
       },
       message: "Invalid URL format",
     },
+  },
+  imagePosition: {
+    type: String,
+    enum: ["behind", "above"],
+    default: "behind",
   },
   trustBadges: {
     type: [TrustBadgeSchema],

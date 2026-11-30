@@ -152,6 +152,7 @@ export async function createHeroContent(
   const body = req.body ?? {};
 
   const { title, description, cta_text, cta_link, imageUrl } = body;
+  const imagePosition = body.imagePosition === "above" ? "above" : "behind";
   if (!title || !description || !cta_text || !cta_link || !imageUrl) {
     throw new ValidationError({
       _form: [
@@ -171,6 +172,7 @@ export async function createHeroContent(
     imageUrl,
     cta_text,
     cta_link,
+    imagePosition,
     trustBadges: parsedBadges.badges,
   });
   await hero.save();
@@ -193,6 +195,7 @@ export async function updateHeroContent(
 
   const body = req.body ?? {};
   const { title, description, cta_text, cta_link, imageUrl } = body;
+  const imagePosition = body.imagePosition === "above" ? "above" : "behind";
   if (!title || !description || !cta_text || !cta_link || !imageUrl) {
     throw new ValidationError({
       _form: [
@@ -214,6 +217,7 @@ export async function updateHeroContent(
       imageUrl,
       cta_text,
       cta_link,
+      imagePosition,
       trustBadges: parsedBadges.badges,
       updated_at: new Date(),
     },
