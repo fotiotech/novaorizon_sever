@@ -1,6 +1,7 @@
 import { connection } from "../config/db.js";
 import { Event } from "../models/Event.js";
 import { DailyStats } from "../models/DailyStats.js";
+import { VisitorDay } from "../models/VisitorDay.js";
 import Product from "../models/Product.js";
 
 /* ------------------------------- hot ------------------------------------- */
@@ -121,39 +122,106 @@ function bucketKey(day: string, period: HistoryPeriod): string {
   if (period === "day") return day;
   const d = new Date(day + "T00:00:00Z");
   if (period === "week") {
-    // ISO week starts on Monday. getUTCDay() is 0=Sun..6=Sat → shift.
     const dow = d.getUTCDay() || 7;
     d.setUTCDate(d.getUTCDate() - (dow - 1));
     return d.toISOString().slice(0, 10);
   }
-  return day.slice(0, 7); // YYYY-MM
+  return day.slice(0, 7);
+}
+
+/** The ordered bucket keys for the requested number of periods, newest last. */
+function periodKeys(period: HistoryPeriod, range: number): string[] {
+  const keys: string[] = [];
+  const today = new Date();
+
+  if (period === "day") {
+    const base = new Date(
+      Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()),
+    );
+    for (let i = range - 1; i >= 0; i--) {
+      const d = new Date(base);
+      d.setUTCDate(d.getUTCDate() - i);
+      keys.push(d.toISOString().slice(0, 10));
+    }
+    return keys;
+  }
+
+  if (period === "week") {
+    const base = new Date(
+      Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()),
+    );
+    const dow = base.getUTCDay() || 7;
+    base.setUTCDate(base.getUTCDate() - (dow - 1));
+    for (let i = range - 1; i >= 0; i--) {
+      const d = new Date(base);
+      d.setUTCDate(d.getUTCDate() - i * 7);
+      keys.push(d.toISOString().slice(0, 10));
+    }
+    return keys;
+  }
+
+  for (let i = range - 1; i >= 0; i--) {
+    const d = new Date(
+      Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - i, 1),
+    );
+    keys.push(d.toISOString().slice(0, 7));
+  }
+  return keys;
 }
 
 /**
- * Rolls up `DailyStats` into the requested period buckets. Each `day`
- * document already carries the counters we need, so this is a single
- * query + in-memory aggregation — no `$facet` gymnastics.
+ * Rolls up DailyStats into the requested period buckets.
+ *
+ * Visitors are unique users per bucket (from VisitorDay), not the sum of
+ * per-day uniques. Summing daily visitors over a week would count a returning
+ * visitor once per day.
  */
 export async function getVisitorHistory(
   period: HistoryPeriod,
   range: number,
-): Promise<HistoryPoint[]> {
+): Promise<{
+  points: HistoryPoint[];
+  totalVisitors: number;
+  todayVisitors: number;
+  weekVisitors: number;
+  monthVisitors: number;
+}> {
   await connection();
 
-  const daysBack =
-    period === "day" ? range : period === "week" ? range * 7 : range * 31;
-  const since = new Date();
-  since.setUTCDate(since.getUTCDate() - daysBack);
-  const sinceKey = since.toISOString().slice(0, 10);
+  const keys = periodKeys(period, range);
+  if (keys.length === 0) {
+    return {
+      points: [],
+      totalVisitors: 0,
+      todayVisitors: 0,
+      weekVisitors: 0,
+      monthVisitors: 0,
+    };
+  }
 
-  const stats = await DailyStats.find({ day: { $gte: sinceKey } })
-    .sort({ day: 1 })
-    .lean();
+  const firstKey = period === "month" ? `${keys[0]}-01` : keys[0];
+
+  const [stats, visitorDays] = await Promise.all([
+    DailyStats.find({ day: { $gte: firstKey } }).sort({ day: 1 }).lean(),
+    VisitorDay.find({ day: { $gte: firstKey } }).select("day userId").lean(),
+  ]);
 
   const buckets = new Map<string, HistoryPoint>();
-  for (const s of stats as any[]) {
-    const key = bucketKey(s.day, period);
-    const point = buckets.get(key) ?? {
+  const visitorSets = new Map<string, Set<string>>();
+  const rangeVisitors = new Set<string>();
+  const todaySet = new Set<string>();
+  const weekSet = new Set<string>();
+  const monthSet = new Set<string>();
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const weekStart = new Date(`${todayKey}T00:00:00Z`);
+  weekStart.setUTCDate(weekStart.getUTCDate() - 6);
+  const weekStartKey = weekStart.toISOString().slice(0, 10);
+  const monthStart = new Date(`${todayKey}T00:00:00Z`);
+  monthStart.setUTCDate(monthStart.getUTCDate() - 29);
+  const monthStartKey = monthStart.toISOString().slice(0, 10);
+
+  for (const key of keys) {
+    buckets.set(key, {
       period: key,
       visitors: 0,
       newVisitors: 0,
@@ -161,15 +229,45 @@ export async function getVisitorHistory(
       events: 0,
       purchases: 0,
       revenue: 0,
-    };
-    point.visitors += Number(s.visitors) || 0;
+    });
+    visitorSets.set(key, new Set());
+  }
+
+  for (const row of visitorDays as any[]) {
+    const key = bucketKey(String(row.day), period);
+    const set = visitorSets.get(key);
+    if (set && row.userId) {
+      const userId = String(row.userId);
+      set.add(userId);
+      rangeVisitors.add(userId);
+      const day = String(row.day);
+      if (day === todayKey) todaySet.add(userId);
+      if (day >= weekStartKey) weekSet.add(userId);
+      if (day >= monthStartKey) monthSet.add(userId);
+    }
+  }
+
+  for (const s of stats as any[]) {
+    const key = bucketKey(String(s.day), period);
+    const point = buckets.get(key);
+    if (!point) continue;
+
     point.newVisitors += Number(s.newVisitors) || 0;
     point.returningVisitors += Number(s.returningVisitors) || 0;
     point.events += Number(s.events) || 0;
     point.purchases += Number(s.eventCounts?.purchase) || 0;
     point.revenue += Number(s.revenue) || 0;
-    buckets.set(key, point);
   }
 
-  return Array.from(buckets.values());
+  return {
+    points: keys.map((key) => {
+      const point = buckets.get(key)!;
+      point.visitors = visitorSets.get(key)?.size ?? 0;
+      return point;
+    }),
+    totalVisitors: rangeVisitors.size,
+    todayVisitors: todaySet.size,
+    weekVisitors: weekSet.size,
+    monthVisitors: monthSet.size,
+  };
 }

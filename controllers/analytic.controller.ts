@@ -500,5 +500,12 @@ export async function getHistoryAnalytics(
   }
   const range = Math.min(90, Math.max(1, Number(req.query.range) || 30));
   const data = await getVisitorHistory(period, range);
-  res.json({ points: data });
+  res.json({
+    points: data.points,
+    totalVisitors: data.totalVisitors,
+    todayVisitors: data.todayVisitors,
+    weekVisitors: data.weekVisitors,
+    monthVisitors: data.monthVisitors,
+    serverTime: Date.now(),
+  });
 }
