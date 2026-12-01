@@ -1,6 +1,11 @@
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import Customer from "../models/Customer.js";
+import User from "../models/User.js";
+import Address from "../models/Address.js";
+import { PaymentMethod } from "../models/PaymentMethod.js";
+import Cart from "../models/Cart.js";
+import Order from "../models/Order.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
 
@@ -69,7 +74,46 @@ export async function getCustomer(req: Request, res: Response): Promise<void> {
     : await Customer.findOne({ userId: id }).lean();
 
   if (!customer) throw new AppError("Customer not found", 404);
-  res.json({ data: JSON.parse(JSON.stringify(customer)) });
+
+  const userId = customer.userId;
+
+  const [user, addresses, paymentMethods, cart, orders] = await Promise.all([
+    User.findById(userId)
+      .select(
+        "-password -verificationToken -tokenExpiry -resetPasswordToken -resetPasswordExpiry -accounts -sessions",
+      )
+      .populate(
+        "wishlist.product",
+        "name price listPrice images slug status quantity",
+      )
+      .lean(),
+    Address.find({ userId }).sort({ isDefault: -1, createdAt: -1 }).lean(),
+    PaymentMethod.find({ userId })
+      .select("-details.token")
+      .sort({ createdAt: -1 })
+      .lean(),
+    Cart.findOne({ userId }).lean(),
+    Order.find({ userId })
+      .sort({ createdAt: -1 })
+      .limit(25)
+      .select(
+        "orderNumber total paymentStatus orderStatus createdAt products",
+      )
+      .lean(),
+  ]);
+
+  res.json({
+    data: JSON.parse(
+      JSON.stringify({
+        ...customer,
+        user,
+        addresses,
+        paymentMethods,
+        cart,
+        orders,
+      }),
+    ),
+  });
 }
 
 export async function deleteCustomer(
