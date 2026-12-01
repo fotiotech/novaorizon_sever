@@ -42,6 +42,7 @@ export interface IProductStats {
   cartAdds: number;
   purchases: number;
   likes: number;
+  shares: number;
   revenue: number;
   wishlistCount: number;
   lastEventAt?: Date | null;
@@ -171,6 +172,7 @@ const ProductSchema = new Schema(
       cartAdds: { type: Number, default: 0, min: 0 },
       purchases: { type: Number, default: 0, min: 0 },
       likes: { type: Number, default: 0, min: 0 },
+    shares: { type: Number, default: 0, min: 0 },
       revenue: { type: Number, default: 0, min: 0 },
       wishlistCount: { type: Number, default: 0, min: 0 },
       lastEventAt: { type: Date, default: null },

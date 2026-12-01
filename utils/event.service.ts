@@ -167,16 +167,21 @@ export async function trackEvent(
     cart_add: "cartAdds",
     purchase: "purchases",
     like: "likes",
+    unlike: "likes",
+    share: "shares",
   };
   const field = statField[eventType];
   if (itemId && field) {
-    const inc: Record<string, number> = { [`stats.${field}`]: 1 };
+    const delta = eventType === "unlike" ? -1 : 1;
+    const inc: Record<string, number> = { [`stats.${field}`]: delta };
     if (eventType === "purchase" && metadata?.total) {
       const total = Number(metadata.total);
       if (Number.isFinite(total)) inc["stats.revenue"] = total;
     }
+    const filter: Record<string, any> = { _id: itemId };
+    if (delta < 0) filter[`stats.${field}`] = { $gt: 0 };
     void Product.updateOne(
-      { _id: itemId },
+      filter,
       { $inc: inc, $set: { "stats.lastEventAt": event.timestamp } },
     ).catch((err) => console.error("[events] product stats update failed", err));
   }

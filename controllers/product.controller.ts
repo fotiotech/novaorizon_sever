@@ -631,6 +631,16 @@ export async function findProducts(req: Request, res: Response): Promise<void> {
         listPrice: 1,
         price: 1,
         createdAt: 1,
+        isFeatured: 1,
+        isBestseller: 1,
+        bestsellerRank: 1,
+        isTrending: 1,
+        trendingRank: 1,
+        newArrival: 1,
+        metricsUpdatedAt: 1,
+        ratingAverage: 1,
+        ratingCount: 1,
+        stats: 1,
         categoryId: {
           $cond: [
             { $ifNull: ["$_cat._id", false] },

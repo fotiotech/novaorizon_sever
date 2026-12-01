@@ -4,6 +4,7 @@ import { deductOrderItem } from "./inventory.js";
 import { notifyAdminsAboutPaymentSuccess } from "./notification.service.js";
 import Invoice from "../models/Invoice.js";
 import PromotionUsage from "../models/PromotionUsage.js";
+import { trackEvent } from "./event.service.js";
 
 export interface PaymentConfirmation {
   gateway: string;
@@ -95,6 +96,28 @@ export async function markOrderPaid(
     // as "pending" so a retry/cron can complete fulfillment.
     console.error("[markOrderPaid] fulfillment failed:", err);
   }
+
+  // Record purchase events + product stats once per order item.
+  void Promise.all(
+    (paidOrder.products ?? []).map((item: any, index: number) =>
+      item?.productId
+        ? trackEvent({
+            userId: String(paidOrder.userId ?? paidOrder.email ?? "guest"),
+            itemId: String(item.productId),
+            eventType: "purchase",
+            metadata: {
+              orderNumber: paidOrder.orderNumber,
+              quantity: Number(item.quantity) || 1,
+              total: (Number(item.price) || 0) * (Number(item.quantity) || 1),
+            },
+            idempotencyKey: `purchase:${paidOrder.orderNumber}:${item.productId}:${index}`,
+          })
+        : Promise.resolve(),
+    ),
+  ).catch((err) => {
+    console.error("[markOrderPaid] purchase event tracking failed:", err);
+  });
+
   return { ok: true, alreadyPaid: false, orderNumber };
 }
 
