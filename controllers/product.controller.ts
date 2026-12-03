@@ -195,7 +195,7 @@ async function getCategoryAttributeInfo(
         // properties authored before the flag existed.
         if (attr.isVariant || groupCode === "variantThemes")
           variantThemeCodes.add(normalizeKey(attr.code));
-        if (groupCode === "variantFields")
+        if (attr.isVariantAttribute)
           variantFieldCodes.add(normalizeKey(attr.code));
       }
       if (group.children?.length) walk(group.children);
