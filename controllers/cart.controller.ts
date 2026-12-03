@@ -62,8 +62,83 @@ async function recalculateCart(cart: any) {
 }
 
 async function populateAndLean(cart: any) {
-  await cart.populate("items.productId", "name images slug price");
+  await cart.populate("items.productId", "name images slug price variants variantThemes");
   return cart.toObject();
+}
+
+const VARIANT_RESERVED_KEYS = new Set([
+  "variantId",
+  "_id",
+  "id",
+  "sku",
+  "price",
+  "listPrice",
+  "quantity",
+  "reserved",
+  "images",
+  "image",
+  "lowStockThreshold",
+  "value",
+]);
+
+function humanizeCode(code: string): string {
+  return code
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .replace(/^./, (c) => c.toUpperCase());
+}
+
+function findCartVariant(product: any, ref: string): any | null {
+  const variants = Array.isArray(product?.variants) ? product.variants : [];
+  if (!ref || variants.length === 0) return null;
+  return (
+    variants.find(
+      (v: any) =>
+        String(v?.variantId ?? "") === ref ||
+        String(v?._id ?? "") === ref ||
+        String(v?.sku ?? "") === ref ||
+        String(v?.value ?? "") === ref,
+    ) ?? null
+  );
+}
+
+function variantDetails(product: any, ref: string) {
+  const variant = findCartVariant(product, ref);
+  if (!variant) return { variant: null, attributes: [] as any[], label: "" };
+
+  const declared = Array.isArray(product?.variantThemes)
+    ? product.variantThemes.map((c: any) => String(c))
+    : [];
+  const inferred = Object.keys(variant).filter(
+    (key) => !VARIANT_RESERVED_KEYS.has(key),
+  );
+  const themeKeys = declared.length > 0 ? declared : inferred;
+
+  const attributes = themeKeys
+    .map((code: string) => {
+      const value = variant?.[code];
+      if (value === undefined || value === null || value === "") return null;
+      const base = product?.[code];
+      if (
+        base !== undefined &&
+        base !== null &&
+        String(base) === String(value)
+      ) {
+        return null;
+      }
+      return { code, label: humanizeCode(code), value: String(value) };
+    })
+    .filter(Boolean) as Array<{
+    code: string;
+    label: string;
+    value: string;
+  }>;
+
+  return {
+    variant,
+    attributes,
+    label: attributes.map((a) => `${a.label}: ${a.value}`).join(" · "),
+  };
 }
 
 function serializeCart(cart: any) {
@@ -72,15 +147,31 @@ function serializeCart(cart: any) {
     ...cart,
     _id: cart._id?.toString?.() ?? cart._id,
     userId: cart.userId?.toString?.() ?? cart.userId ?? null,
-    items: (cart.items ?? []).map((item: any) => ({
-      ...item,
-      _id: item._id?.toString?.() ?? item._id,
-      name: item.productId?.name || item.name || "",
-      image: item.productId?.images?.[0] || item.image || null,
-      price: item.productId?.price || item.price || 0,
-      productId:
-        item.productId?._id?.toString?.() || item.productId?.toString?.(),
-    })),
+    items: (cart.items ?? []).map((item: any) => {
+      const product =
+        item.productId && typeof item.productId === "object"
+          ? item.productId
+          : null;
+      const details = variantDetails(product, String(item.variant ?? ""));
+      const images = Array.isArray(details.variant?.images)
+        ? details.variant.images.filter(Boolean)
+        : [];
+      return {
+        ...item,
+        _id: item._id?.toString?.() ?? item._id,
+        name: product?.name || item.name || "",
+        image: images[0] || product?.images?.[0] || item.image || null,
+        price:
+          Number(details.variant?.price) ||
+          Number(product?.price) ||
+          Number(item.price) ||
+          0,
+        productId:
+          product?._id?.toString?.() || item.productId?.toString?.(),
+        variantLabel: details.label,
+        variantAttributes: details.attributes,
+      };
+    }),
   };
 }
 
@@ -93,7 +184,7 @@ export async function getCart(req: Request, res: Response): Promise<void> {
   const query: any = userId ? { userId } : { sessionId };
 
   let cart: any = await Cart.findOne(query)
-    .populate("items.productId", "name images slug price")
+    .populate("items.productId", "name images slug price variants variantThemes")
     .lean();
 
   if (!cart) {
