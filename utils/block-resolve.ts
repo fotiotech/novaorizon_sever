@@ -78,6 +78,13 @@ export interface ResolvedBlock {
     limit: number;
   };
   items: NormalizedContentItem[];
+  tabs?: ResolvedBlockTab[];
+}
+
+export interface ResolvedBlockTab {
+  name: string;
+  contentType: NormalizedContentItem["contentType"];
+  items: NormalizedContentItem[];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -208,6 +215,38 @@ async function resolvePromotionSource(
   return (docs as any[]).map((d) => normalizeContentItem(d, "Product"));
 }
 
+async function resolveTabContent(
+  item: NormalizedContentItem,
+  ctx: ResolveCtx,
+  limit: number,
+): Promise<NormalizedContentItem[]> {
+  if (!mongoose.Types.ObjectId.isValid(item._id)) return [item];
+  const id = new mongoose.Types.ObjectId(item._id);
+
+  switch (item.contentType) {
+    case "Product":
+    case "Page":
+      return [item];
+    case "Collection":
+      return resolveCollection(id, { userId: ctx.userId }, limit);
+    case "Category":
+      return resolveCategorySource({ categoryId: id }, limit);
+    case "Promotion":
+      return resolvePromotionSource(
+        { promotionId: id, promotionMode: "products" },
+        limit,
+      );
+    case "Brand": {
+      const products = await Product.find({ brand: id }).limit(limit).lean();
+      return (products as any[]).map((product) =>
+        normalizeContentItem(product, "Product"),
+      );
+    }
+    default:
+      return [item];
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /*                                 resolveBlock                               */
 /* -------------------------------------------------------------------------- */
@@ -239,19 +278,20 @@ export async function resolveBlock(
     style: (raw.cta?.style ?? "none") as ResolvedCta["style"],
   };
 
+  const source = raw.source ?? {};
+
   const blockMeta = {
     _id: String(raw._id),
     name: raw.name ?? "",
     location: raw.location,
     display: raw.display ?? "grid",
+    sourceType: source.type ?? "",
     heading,
     displayConfig,
     sourceStyles,
     cta,
     limit: Math.min(Number(raw.limit) || 12, 60),
   };
-
-  const source = raw.source ?? {};
 
   let items: NormalizedContentItem[] = [];
   const limit = blockMeta.limit;
@@ -286,5 +326,17 @@ export async function resolveBlock(
     return items;
   });
 
-  return { block: blockMeta, items };
+  const tabs =
+    blockMeta.display === "carousel-tabs" &&
+    (source.type === "collection" || source.type === "manual")
+      ? await Promise.all(
+          items.map(async (item) => ({
+            name: item.name,
+            contentType: item.contentType,
+            items: await resolveTabContent(item, ctx, limit),
+          })),
+        )
+      : undefined;
+
+  return { block: blockMeta, items, ...(tabs ? { tabs } : {}) };
 }

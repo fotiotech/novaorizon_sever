@@ -67,6 +67,17 @@ export const DISPLAY_FIELDS: Record<BlockDisplay, readonly string[]> = {
     "shadow",
     "alignment",
   ],
+  "carousel-tabs": [
+    "cardShape",
+    "cardRatio",
+    "cardSize",
+    "titlePosition",
+    "imagePosition",
+    "borderless",
+    "rounded",
+    "shadow",
+    "alignment",
+  ],
   list: [
     "titlePosition",
     "imagePosition",
