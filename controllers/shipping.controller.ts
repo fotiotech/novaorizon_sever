@@ -5,6 +5,7 @@ import Order from "../models/Order.js";
 import "../models/User.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
+import { notifyCustomerAboutOrderUpdate } from "../utils/notification.service.js";
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
@@ -122,7 +123,10 @@ export async function updateShipping(
       });
     }
 
-    await Order.findByIdAndUpdate(
+    const previousOrder = Object.keys(orderPatch).length
+      ? await Order.findById(shipping.orderId).select("orderStatus").lean()
+      : null;
+    const linkedOrder = await Order.findByIdAndUpdate(
       shipping.orderId,
       {
         ...(Object.keys(patch).length ? { $set: patch } : {}),
@@ -141,7 +145,28 @@ export async function updateShipping(
           : {}),
       },
       { new: true, runValidators: false },
-    );
+    ).select("userId orderNumber");
+
+    if (
+      linkedOrder &&
+      previousOrder?.orderStatus !== orderPatch.orderStatus &&
+      (orderPatch.orderStatus === "shipped" ||
+        orderPatch.orderStatus === "delivered")
+    ) {
+      const shipped = orderPatch.orderStatus === "shipped";
+      void notifyCustomerAboutOrderUpdate({
+        userId: linkedOrder.userId,
+        orderNumber: linkedOrder.orderNumber,
+        title: shipped ? "Order shipped" : "Order delivered",
+        message: shipped
+          ? `Order #${linkedOrder.orderNumber} has shipped.`
+          : `Order #${linkedOrder.orderNumber} was delivered.`,
+        type: "order",
+        data: { orderStatus: orderPatch.orderStatus },
+      }).catch((err) => {
+        console.error("[updateShipping] customer order notification failed:", err);
+      });
+    }
   }
 
   res.json({ success: true, data: updated?.toObject() });

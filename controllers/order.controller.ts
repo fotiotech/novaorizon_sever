@@ -21,6 +21,7 @@ import { confirmOrderAfterPayment } from "../utils/order-service.js";
 import {
   notifyAdmins,
   notifyAdminsAboutPaymentSuccess,
+  notifyCustomerAboutOrderUpdate,
 } from "../utils/notification.service.js";
 import Invoice from "../models/Invoice.js";
 import "../models/Address.js";
@@ -297,6 +298,16 @@ export async function updateOrderStatus(
     }).catch((err) => {
       console.error("[updateOrderStatus] payment notification failed:", err);
     });
+    void notifyCustomerAboutOrderUpdate({
+      userId: order.userId,
+      orderNumber: order.orderNumber,
+      title: "Payment confirmed",
+      message: `Payment for order #${order.orderNumber} was confirmed.`,
+      type: "payment",
+      data: { paymentStatus: "paid" },
+    }).catch((err) => {
+      console.error("[updateOrderStatus] customer payment notification failed:", err);
+    });
 
     const refreshed = await Order.findById(order._id)
       .select("inventoryStatus")
@@ -306,6 +317,22 @@ export async function updateOrderStatus(
         console.error("[updateOrderStatus] auto-confirm failed:", err),
       );
     }
+  }
+
+  if (changed && (target === "shipped" || target === "delivered")) {
+    const shipped = target === "shipped";
+    void notifyCustomerAboutOrderUpdate({
+      userId: order.userId,
+      orderNumber: order.orderNumber,
+      title: shipped ? "Order shipped" : "Order delivered",
+      message: shipped
+        ? `Order #${order.orderNumber} has shipped.`
+        : `Order #${order.orderNumber} was delivered.`,
+      type: "order",
+      data: { orderStatus: target },
+    }).catch((err) => {
+      console.error("[updateOrderStatus] customer order notification failed:", err);
+    });
   }
 
   if (changed && target === "cancelled") {

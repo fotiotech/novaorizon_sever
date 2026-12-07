@@ -88,6 +88,8 @@ export interface CheckoutOrderSummary {
     name: string;
     quantity: number;
     price: number;
+    variantId?: string;
+    variantLabel?: string;
   }>;
   shippingAddress: CompleteAddress & { carrier?: string };
   billingAddress: CompleteAddress;
@@ -170,6 +172,8 @@ export function toCheckoutSummary(order: any): CheckoutOrderSummary {
       name: String(p.name),
       quantity: Number(p.quantity) || 0,
       price: Number(p.price) || 0,
+      variantId: p.variantId ? String(p.variantId) : undefined,
+      variantLabel: p.variantLabel ? String(p.variantLabel) : undefined,
     })),
     shippingAddress: {
       street: String(order.shippingAddress?.street ?? ""),

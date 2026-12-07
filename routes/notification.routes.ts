@@ -1,6 +1,8 @@
 import { Router } from "express";
 import {
   deleteNotification,
+  authorizeMyRealtimeChannel,
+  getMyRealtimeConfig,
   listMyNotifications,
   markAllNotificationsRead,
   markNotificationRead,
@@ -15,6 +17,16 @@ export const notificationRouter = Router();
 notificationRouter.post("/send", requireAdmin, asyncHandler(sendNotification));
 
 // User — own notification inbox.
+notificationRouter.get(
+  "/realtime-config",
+  requireUser,
+  asyncHandler(getMyRealtimeConfig),
+);
+notificationRouter.post(
+  "/pusher/auth",
+  requireUser,
+  asyncHandler(authorizeMyRealtimeChannel),
+);
 notificationRouter.get("/", requireUser, asyncHandler(listMyNotifications));
 notificationRouter.patch(
   "/read-all",

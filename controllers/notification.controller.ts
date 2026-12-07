@@ -2,11 +2,13 @@ import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import Notification from "../models/Notification.js";
 import { connection } from "../config/db.js";
+import { env } from "../config/env.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
 import {
   notifyAdmins,
   type NotificationKind,
 } from "../utils/notification.service.js";
+import { getPusher } from "../utils/pusher.js";
 
 const VALID_KINDS: NotificationKind[] = [
   "order",
@@ -23,6 +25,42 @@ function param(req: Request, key: string): string {
 
 function authenticatedUserId(req: Request): string {
   return (req as Request & { user: { id: string } }).user.id;
+}
+
+/* -------------------------- app realtime setup ------------------------- */
+
+export async function getMyRealtimeConfig(
+  _req: Request,
+  res: Response,
+): Promise<void> {
+  const enabled = Boolean(env.pusherKey && env.pusherCluster);
+
+  res.json({
+    data: {
+      enabled,
+      ...(enabled ? { key: env.pusherKey, cluster: env.pusherCluster } : {}),
+    },
+  });
+}
+
+export async function authorizeMyRealtimeChannel(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const { socket_id: socketId, channel_name: channelName } = req.body ?? {};
+  const expectedChannel = `private-user-${authenticatedUserId(req)}-notifications`;
+  if (
+    typeof socketId !== "string" ||
+    socketId.length > 100 ||
+    typeof channelName !== "string" ||
+    channelName !== expectedChannel
+  ) {
+    throw new ValidationError({ channel_name: ["Invalid notification channel"] });
+  }
+
+  const pusher = getPusher();
+  if (!pusher) throw new AppError("Realtime notifications are unavailable.", 503);
+  res.json(pusher.authorizeChannel(socketId, channelName));
 }
 
 /* ---------------------------- admin: send ------------------------------- */

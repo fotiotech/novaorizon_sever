@@ -110,3 +110,54 @@ export async function notifyAdminsAboutPaymentSuccess(
   if (transactionId) pieces.push(`(txn ${transactionId})`);
   return notifyAdmins("payment", pieces.join(" "));
 }
+
+export interface CustomerOrderNotificationParams {
+  userId?: unknown;
+  orderNumber: string;
+  title: string;
+  message: string;
+  type: "order" | "payment";
+  data?: Record<string, unknown>;
+}
+
+/** Persist an order update for the customer and publish it to their private app channel. */
+export async function notifyCustomerAboutOrderUpdate(
+  params: CustomerOrderNotificationParams,
+): Promise<void> {
+  if (!params.userId) return;
+  await connection();
+
+  const userId = String(params.userId);
+  const user: any = await User.findById(userId)
+    .select("status deletedAt preferences.notifications.push")
+    .lean();
+  if (!user || user.status !== "active" || user.deletedAt) return;
+
+  const timestamp = new Date();
+  const data = { orderNumber: params.orderNumber, ...(params.data ?? {}) };
+  const notification = await Notification.create({
+    userId,
+    title: params.title,
+    message: params.message,
+    type: params.type,
+    orderNumber: params.orderNumber,
+    data,
+    isRead: false,
+    timestamp,
+  });
+
+  if (user.preferences?.notifications?.push === false) return;
+  const pusher = getPusher();
+  if (!pusher) return;
+
+  await pusher.trigger(`private-user-${userId}-notifications`, "new-notification", {
+    _id: String(notification._id),
+    title: params.title,
+    message: params.message,
+    type: params.type,
+    orderNumber: params.orderNumber,
+    data,
+    isRead: false,
+    timestamp: timestamp.toISOString(),
+  });
+}

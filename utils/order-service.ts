@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
 import Order from "../models/Order.js";
 import { deductOrderItem } from "./inventory.js";
-import { notifyAdminsAboutPaymentSuccess } from "./notification.service.js";
+import {
+  notifyAdminsAboutPaymentSuccess,
+  notifyCustomerAboutOrderUpdate,
+} from "./notification.service.js";
 import Invoice from "../models/Invoice.js";
 import PromotionUsage from "../models/PromotionUsage.js";
 import { trackEvent } from "./event.service.js";
@@ -87,6 +90,16 @@ export async function markOrderPaid(
     transactionId: payment.transactionId,
   }).catch((err) => {
     console.error("[markOrderPaid] notification failed:", err);
+  });
+  void notifyCustomerAboutOrderUpdate({
+    userId: paidOrder.userId,
+    orderNumber: paidOrder.orderNumber,
+    title: "Payment confirmed",
+    message: `Payment for order #${paidOrder.orderNumber} was confirmed.`,
+    type: "payment",
+    data: { paymentStatus: "paid" },
+  }).catch((err) => {
+    console.error("[markOrderPaid] customer notification failed:", err);
   });
 
   try {
