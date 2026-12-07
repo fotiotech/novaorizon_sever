@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
 import Order from "../models/Order.js";
+import Shipping from "../models/Shipping.js";
 import Address from "../models/Address.js";
 import { connection } from "../config/db.js";
 import { quoteShippingPrice } from "./shipping-price.js";
@@ -62,9 +63,26 @@ export interface CheckoutOrderSummary {
   paymentStatus: string;
   orderStatus: string;
   subtotal: number;
+  tax: number;
   discount: number;
   shippingCost: number;
   total: number;
+  paymentMethod: string;
+  shippingStatus: string;
+  shippingDate?: string;
+  deliveryDate?: string;
+  statusHistory: Array<{ status: string; at?: string; note?: string }>;
+  returnReason?: string;
+  returnRequestedAt?: string;
+  refundAmount: number;
+  shipment?: {
+    carrier: string;
+    shippingMethod: string;
+    status: string;
+    trackingNumber?: string;
+    shippedAt?: string;
+    deliveredAt?: string;
+  } | null;
   products: Array<{
     productId: string;
     name: string;
@@ -125,9 +143,28 @@ export function toCheckoutSummary(order: any): CheckoutOrderSummary {
     paymentStatus: String(order.paymentStatus),
     orderStatus: String(order.orderStatus),
     subtotal: Number(order.subtotal) || 0,
+    tax: Number(order.tax) || 0,
     discount: Number(order.discount) || 0,
     shippingCost: Number(order.shippingCost) || 0,
     total: Number(order.total) || 0,
+    paymentMethod: String(order.paymentMethod ?? ""),
+    shippingStatus: String(order.shippingStatus ?? "pending"),
+    shippingDate: order.shippingDate
+      ? new Date(order.shippingDate).toISOString()
+      : undefined,
+    deliveryDate: order.deliveryDate
+      ? new Date(order.deliveryDate).toISOString()
+      : undefined,
+    statusHistory: (order.statusHistory ?? []).map((event: any) => ({
+      status: String(event.status ?? ""),
+      at: event.at ? new Date(event.at).toISOString() : undefined,
+      note: event.note ? String(event.note) : undefined,
+    })),
+    returnReason: order.returnReason ? String(order.returnReason) : undefined,
+    returnRequestedAt: order.returnRequestedAt
+      ? new Date(order.returnRequestedAt).toISOString()
+      : undefined,
+    refundAmount: Number(order.refundAmount) || 0,
     products: (order.products ?? []).map((p: any) => ({
       productId: String(p.productId),
       name: String(p.name),
@@ -567,5 +604,26 @@ export async function getCheckoutOrder(
   await connection();
   const order: any = await Order.findOne({ orderNumber: number }).lean();
   if (!order || !(await canAccessOrder(order, actor))) return null;
-  return toCheckoutSummary(order);
+  const shipping: any = await Shipping.findOne({ orderId: order._id })
+    .sort({ createdAt: -1 })
+    .lean();
+  return {
+    ...toCheckoutSummary(order),
+    shipment: shipping
+      ? {
+          carrier: String(shipping.carrier ?? ""),
+          shippingMethod: String(shipping.shippingMethod ?? ""),
+          status: String(shipping.status ?? ""),
+          trackingNumber: shipping.trackingNumber
+            ? String(shipping.trackingNumber)
+            : undefined,
+          shippedAt: shipping.shippedAt
+            ? new Date(shipping.shippedAt).toISOString()
+            : undefined,
+          deliveredAt: shipping.deliveredAt
+            ? new Date(shipping.deliveredAt).toISOString()
+            : undefined,
+        }
+      : null,
+  };
 }
