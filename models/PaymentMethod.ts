@@ -3,6 +3,7 @@ import mongoose, { Schema, Types, Model } from "mongoose";
 export interface IPaymentMethodBase {
   userId: Types.ObjectId;
   methodType: "CreditCard" | "MobileMoney" | "PayPal";
+  isDefault?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -25,7 +26,7 @@ export interface IMobileMoneyPaymentMethod extends IPaymentMethodBase {
   methodType: "MobileMoney";
   details: {
     phoneNumber: string;
-    provider: "MTN" | "Orange" | "Camtel";
+    provider: "MTN" | "Orange" | "Camtel" | "Express Union";
     reference?: string;
   };
 }
@@ -63,6 +64,7 @@ const BasePaymentMethodSchema = new Schema<
       required: true,
       enum: ["CreditCard", "MobileMoney", "PayPal"],
     },
+    isDefault: { type: Boolean, default: false },
   },
   { timestamps: true, discriminatorKey: "methodType" },
 );
@@ -90,7 +92,7 @@ const MobileMoneySchema = new Schema({
     provider: {
       type: String,
       required: true,
-      enum: ["MTN", "Orange", "Camtel"],
+      enum: ["MTN", "Orange", "Camtel", "Express Union"],
     },
     reference: { type: String, default: null },
   },

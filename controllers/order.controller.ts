@@ -192,7 +192,7 @@ export async function updateOrderStatus(
   }
 
   const existing: any = await Order.findOne({ orderNumber })
-    .select("orderStatus paymentStatus paymentMethod")
+    .select("orderStatus paymentStatus paymentMethod refundStatus")
     .lean();
   if (!existing) throw new AppError(`Order ${orderNumber} not found`, 404);
 
@@ -237,6 +237,10 @@ export async function updateOrderStatus(
     if (paymentStatus === "paid" && existing.paymentStatus !== "paid") {
       updates.paidAt = now;
       updates.inventoryStatus = "pending";
+    }
+    if (paymentStatus === "refunded") {
+      updates.refundStatus = "completed";
+      updates.refundedAt = now;
     }
   }
 
@@ -347,7 +351,7 @@ export async function updateOrderStatus(
     );
   }
 
-  if (paymentStatus === "refunded") {
+  if (paymentStatus === "refunded" && existing.paymentStatus !== "refunded") {
     try {
       await new Transaction({
         orderId: order._id,
@@ -362,6 +366,22 @@ export async function updateOrderStatus(
     } catch (err) {
       console.error("[updateOrderStatus] refund transaction failed:", err);
     }
+
+    void notifyCustomerAboutOrderUpdate({
+      userId: order.userId,
+      orderNumber: order.orderNumber,
+      title: "Refund processed",
+      message: `Your ${Number(order.refundAmount || order.total).toLocaleString("en-US")} CFA refund for order #${order.orderNumber} has been processed.`,
+      type: "payment",
+      data: {
+        orderStatus: order.orderStatus,
+        paymentStatus: "refunded",
+        refundStatus: "completed",
+        refundAmount: Number(order.refundAmount || order.total) || 0,
+      },
+    }).catch((err) => {
+      console.error("[updateOrderStatus] refund notification failed:", err);
+    });
   }
 
   res.json({ success: true, data: order.toObject() });
@@ -553,6 +573,7 @@ export async function resolveReturnRequest(
           orderStatus: "returned",
           paymentStatus: "refunded",
           refundAmount,
+          refundStatus: "completed",
           refundedAt: now,
           returnedAt: now,
           returnReason:
@@ -587,6 +608,22 @@ export async function resolveReturnRequest(
       );
     }
 
+    void notifyCustomerAboutOrderUpdate({
+      userId: order.userId,
+      orderNumber: order.orderNumber,
+      title: "Return approved",
+      message: `Your return for order #${order.orderNumber} was approved. Refund: ${refundAmount}.`,
+      type: "order",
+      data: {
+        returnStatus: "approved",
+        orderStatus: "returned",
+        paymentStatus: "refunded",
+        refundAmount,
+      },
+    }).catch((err) => {
+      console.error("[resolveReturnRequest] approval notification failed:", err);
+    });
+
     res.json({ success: true, data: updated?.toObject() });
     return;
   }
@@ -611,6 +648,17 @@ export async function resolveReturnRequest(
     },
     { new: true },
   );
+
+  void notifyCustomerAboutOrderUpdate({
+    userId: order.userId,
+    orderNumber: order.orderNumber,
+    title: "Return request declined",
+    message: `Your return request for order #${order.orderNumber} was declined.`,
+    type: "order",
+    data: { returnStatus: "declined", orderStatus: "delivered" },
+  }).catch((err) => {
+    console.error("[resolveReturnRequest] rejection notification failed:", err);
+  });
 
   res.json({ success: true, data: updated?.toObject() });
 }

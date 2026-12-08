@@ -4,6 +4,7 @@ import Product from "../models/Product.js";
 import Order from "../models/Order.js";
 import Shipping from "../models/Shipping.js";
 import Address from "../models/Address.js";
+import { PaymentMethod } from "../models/PaymentMethod.js";
 import { connection } from "../config/db.js";
 import { quoteShippingPrice } from "./shipping-price.js";
 import { notifyAdminsAboutNewOrder } from "./notification.service.js";
@@ -45,6 +46,7 @@ export interface CreateCheckoutOrderInput {
   billingAddressId?: string | null;
   paymentMethod: string;
   paymentMethodId?: string | null;
+  paymentPhone?: string | null;
   guest?: { firstName?: string; lastName?: string; email?: string };
   notes?: string;
 }
@@ -68,6 +70,7 @@ export interface CheckoutOrderSummary {
   shippingCost: number;
   total: number;
   paymentMethod: string;
+  inventoryStatus: string;
   shippingStatus: string;
   shippingDate?: string;
   deliveryDate?: string;
@@ -75,6 +78,9 @@ export interface CheckoutOrderSummary {
   returnReason?: string;
   returnRequestedAt?: string;
   refundAmount: number;
+  refundStatus: string;
+  cancellationReason?: string;
+  cancelledAt?: string;
   shipment?: {
     carrier: string;
     shippingMethod: string;
@@ -150,6 +156,7 @@ export function toCheckoutSummary(order: any): CheckoutOrderSummary {
     shippingCost: Number(order.shippingCost) || 0,
     total: Number(order.total) || 0,
     paymentMethod: String(order.paymentMethod ?? ""),
+    inventoryStatus: String(order.inventoryStatus ?? "pending"),
     shippingStatus: String(order.shippingStatus ?? "pending"),
     shippingDate: order.shippingDate
       ? new Date(order.shippingDate).toISOString()
@@ -167,6 +174,13 @@ export function toCheckoutSummary(order: any): CheckoutOrderSummary {
       ? new Date(order.returnRequestedAt).toISOString()
       : undefined,
     refundAmount: Number(order.refundAmount) || 0,
+    refundStatus: String(order.refundStatus ?? "not_applicable"),
+    cancellationReason: order.cancellationReason
+      ? String(order.cancellationReason)
+      : undefined,
+    cancelledAt: order.cancelledAt
+      ? new Date(order.cancelledAt).toISOString()
+      : undefined,
     products: (order.products ?? []).map((p: any) => ({
       productId: String(p.productId),
       name: String(p.name),
@@ -481,6 +495,34 @@ export async function createCheckoutOrder(
       }
     }
 
+    let paymentMethodId: mongoose.Types.ObjectId | null = null;
+    if (input.paymentMethodId) {
+      if (
+        !userId ||
+        paymentMethod !== "MobileMoney" ||
+        !mongoose.Types.ObjectId.isValid(input.paymentMethodId)
+      ) {
+        return {
+          success: false,
+          error: "This saved mobile money method is unavailable.",
+        };
+      }
+      const ownedMethod = await PaymentMethod.findOne({
+        _id: input.paymentMethodId,
+        userId: new mongoose.Types.ObjectId(userId),
+        methodType: "MobileMoney",
+      })
+        .select("_id")
+        .lean();
+      if (!ownedMethod) {
+        return {
+          success: false,
+          error: "This saved mobile money method is unavailable.",
+        };
+      }
+      paymentMethodId = new mongoose.Types.ObjectId(String(ownedMethod._id));
+    }
+
     const email = userId
       ? clean(actor.email, 200)
       : clean(input.guest?.email, 200).toLowerCase();
@@ -520,11 +562,8 @@ export async function createCheckoutOrder(
       total,
       paymentStatus: "pending",
       paymentMethod,
-      paymentMethodId:
-        input.paymentMethodId &&
-        mongoose.Types.ObjectId.isValid(input.paymentMethodId)
-          ? new mongoose.Types.ObjectId(input.paymentMethodId)
-          : null,
+      paymentMethodId,
+      paymentPhone: clean(input.paymentPhone, 24).replace(/[^\d+]/g, "") || null,
       billingAddressId,
       billingAddress,
       shippingAddress: {

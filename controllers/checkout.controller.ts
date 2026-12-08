@@ -13,6 +13,12 @@ import {
 import Order from "../models/Order.js";
 import { PaymentMethod } from "../models/PaymentMethod.js";
 import Invoice from "../models/Invoice.js";
+import { releaseOrderReservations, restockOrderItem } from "../utils/inventory.js";
+import {
+  notifyAdmins,
+  notifyCustomerAboutOrderUpdate,
+} from "../utils/notification.service.js";
+import { normalizeOrderStatus } from "../utils/order-lifecycle.js";
 import {
   createCheckoutOrder,
   getCheckoutOrder,
@@ -128,11 +134,14 @@ export async function startOrderPayment(
   if (order.paymentMethodId) {
     const method: any = await PaymentMethod.findOne({
       _id: order.paymentMethodId,
+      userId: order.userId,
+      methodType: "MobileMoney",
     })
       .select("details.phoneNumber")
       .lean();
     phone = method?.details?.phoneNumber;
   }
+  phone ??= order.paymentPhone || undefined;
 
   const paymentUrl = await createMonetbilLink({
     amount,
@@ -298,6 +307,8 @@ export async function requestOrderReturn(
     .trim()
     .slice(0, 1000);
 
+  if (!reason) throw new ValidationError({ reason: ["Please enter a reason"] });
+
   await connection();
   const order: any = await Order.findOne({ orderNumber });
   if (!order) throw new AppError("Order not found", 404);
@@ -313,17 +324,152 @@ export async function requestOrderReturn(
       409,
     );
   }
+  if (normalizeOrderStatus(order.orderStatus) !== "delivered") {
+    throw new AppError("Only delivered orders can be returned.", 409);
+  }
   if (order.paymentStatus !== "paid") {
     throw new AppError("Only paid orders can be returned or refunded.", 400);
   }
 
   order.orderStatus = "return_requested";
   order.returnReason = reason;
-  order.returnRequestedAt = new Date();
+  const now = new Date();
+  order.returnRequestedAt = now;
+  order.statusHistory = [
+    ...(order.statusHistory ?? []),
+    { status: "return_requested", at: now, note: reason },
+  ];
   await order.save();
+
+  void notifyCustomerAboutOrderUpdate({
+    userId: order.userId,
+    orderNumber: order.orderNumber,
+    title: "Return request received",
+    message: `Your return request for order #${order.orderNumber} was submitted for review.`,
+    type: "order",
+    data: { returnStatus: "pending", orderStatus: "return_requested" },
+  }).catch((err) => {
+    console.error("[requestOrderReturn] customer notification failed:", err);
+  });
 
   res.json({ success: true, data: JSON.parse(JSON.stringify(order)) });
 }
+
+/** POST /api/checkout/orders/:orderNumber/cancel — customer cancels an unshipped order. */
+export async function cancelMyOrder(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const actor = actorFrom(req);
+  const orderNumber = String(req.params.orderNumber ?? "");
+  const reason = String(req.body?.reason ?? "Customer requested cancellation")
+    .trim()
+    .slice(0, 1000);
+
+  if (!reason) throw new ValidationError({ reason: ["Please enter a reason"] });
+
+  await connection();
+  const order: any = await Order.findOne({ orderNumber });
+  if (!order) throw new AppError("Order not found", 404);
+
+  const owns =
+    (actor.userId && order.userId && String(order.userId) === String(actor.userId)) ||
+    (!actor.userId && order.guestId && String(order.guestId) === String(actor.guestId));
+  if (!owns) throw new AppError("Order not found", 404);
+
+  const currentStatus = normalizeOrderStatus(order.orderStatus);
+  if (!currentStatus || !["pending", "confirmed", "processing"].includes(currentStatus)) {
+    throw new AppError("Only unshipped orders can be cancelled.", 409);
+  }
+  if (order.inventoryStatus === "processing" || order.inventoryStatus === "shortage") {
+    throw new AppError(
+      "This order is being prepared or its stock is being reconciled. Contact support to cancel it.",
+      409,
+    );
+  }
+  if (order.paymentStatus === "refunded" || order.paymentStatus === "cancelled") {
+    throw new AppError("This order can no longer be cancelled.", 409);
+  }
+
+  const now = new Date();
+  const isPaid = order.paymentStatus === "paid";
+  const updated = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      orderStatus: order.orderStatus,
+      paymentStatus: order.paymentStatus,
+      $or: [
+        { inventoryStatus: order.inventoryStatus },
+        { inventoryStatus: { $exists: false } },
+      ],
+    },
+    {
+      $set: {
+        orderStatus: "cancelled",
+        cancelledAt: now,
+        cancellationReason: reason,
+        paymentStatus: isPaid ? "paid" : "cancelled",
+        refundAmount: isPaid ? Number(order.total) || 0 : 0,
+        refundStatus: isPaid ? "pending" : "not_applicable",
+      },
+      $push: {
+        statusHistory: {
+          status: "cancelled",
+          at: now,
+          by: actor.userId ?? null,
+          note: reason,
+        },
+      },
+    },
+    { new: true, runValidators: true },
+  );
+  if (!updated) {
+    throw new AppError(
+      "The order changed while you were cancelling it. Refresh and try again.",
+      409,
+    );
+  }
+
+  try {
+    if (order.inventoryStatus === "deducted" || order.inventoryDeducted === true) {
+      for (const item of order.products ?? []) await restockOrderItem(item);
+    } else {
+      await releaseOrderReservations(order);
+    }
+  } catch (error) {
+    console.error("[cancelMyOrder] inventory update failed:", error);
+  }
+
+  void notifyAdmins(
+    "order",
+    `Order #${orderNumber} was cancelled by the customer — ${reason}`,
+  ).catch((error) => {
+    console.error("[cancelMyOrder] admin notification failed:", error);
+  });
+  void notifyCustomerAboutOrderUpdate({
+    userId: order.userId,
+    orderNumber,
+    title: "Order cancelled",
+    message: isPaid
+      ? `Order #${orderNumber} was cancelled. Your ${_priceForNotification(Number(order.total) || 0)} refund is pending.`
+      : `Order #${orderNumber} was cancelled and will not be processed.`,
+    type: "order",
+    data: {
+      orderStatus: "cancelled",
+      refundStatus: isPaid ? "pending" : "not_applicable",
+      refundAmount: isPaid ? Number(order.total) || 0 : 0,
+    },
+  }).catch((error) => {
+    console.error("[cancelMyOrder] customer notification failed:", error);
+  });
+
+  res.json({ success: true, data: JSON.parse(JSON.stringify(updated)) });
+}
+
+function _priceForNotification(amount: number): string {
+  return `${Math.round(amount).toLocaleString("en-US")} CFA`;
+}
+
 /* ------------------------------- invoices ------------------------------- */
 
 async function ownsOrder(

@@ -8,6 +8,13 @@ export type PaymentStatus =
   | "cancelled"
   | "refunded";
 
+export type RefundStatus =
+  | "not_applicable"
+  | "pending"
+  | "processing"
+  | "completed"
+  | "failed";
+
 export type InventoryStatus =
   | "pending"
   | "processing"
@@ -88,6 +95,7 @@ export interface IOrder {
   inventoryStatus: InventoryStatus;
   billingAddressId?: Types.ObjectId | null;
   paymentMethodId?: Types.ObjectId | null;
+  paymentPhone?: string | null;
   billingAddress: IOrderAddress;
   shippingAddress: IOrderAddress;
   carrierId?: Types.ObjectId | null;
@@ -103,6 +111,8 @@ export interface IOrder {
   cancelledAt?: Date | null;
   returnedAt?: Date | null;
   refundAmount: number;
+  refundStatus: RefundStatus;
+  cancellationReason?: string | null;
   returnReason?: string | null;
   returnRequestedAt?: Date | null;
   refundedAt?: Date | null;
@@ -208,6 +218,7 @@ const OrderSchema = new Schema<IOrder, OrderModel>(
       ref: "PaymentMethod",
       default: null,
     },
+    paymentPhone: { type: String, default: null, trim: true, maxlength: 24 },
     billingAddress: { type: OrderAddressSchema, required: true },
     shippingAddress: { type: OrderAddressSchema, required: true },
     carrierId: { type: Schema.Types.ObjectId, ref: "Carrier", default: null },
@@ -235,6 +246,12 @@ const OrderSchema = new Schema<IOrder, OrderModel>(
       index: true,
     },
     refundAmount: { type: Number, default: 0 },
+    refundStatus: {
+      type: String,
+      enum: ["not_applicable", "pending", "processing", "completed", "failed"],
+      default: "not_applicable",
+    },
+    cancellationReason: { type: String, default: null },
     returnReason: { type: String, default: null },
     returnRequestedAt: { type: Date, default: null },
     refundedAt: { type: Date, default: null },

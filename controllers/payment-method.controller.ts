@@ -16,7 +16,7 @@ const paymentMethodSchema = z.discriminatedUnion("methodType", [
     methodType: z.literal("MobileMoney"),
     details: z.object({
       phoneNumber: z.string().min(9).max(13),
-      provider: z.enum(["MTN", "Orange", "Camtel"]),
+      provider: z.enum(["MTN", "Orange", "Camtel", "Express Union"]),
       reference: z.string().optional(),
     }),
   }),
@@ -72,7 +72,7 @@ export async function getUserPaymentMethods(
     userId: new Types.ObjectId(userId),
   })
     .populate({ path: "details.billingAddressId", model: "Address" })
-    .sort({ createdAt: -1 })
+    .sort({ isDefault: -1, createdAt: -1 })
     .lean();
 
   res.json({ data: JSON.parse(JSON.stringify(methods)) });
@@ -96,6 +96,42 @@ export async function deletePaymentMethod(
     throw new AppError("Payment method not found or unauthorized", 404);
 
   res.json({ success: true, message: "Deleted" });
+}
+
+/* ---------------------- SET DEFAULT MOBILE MONEY ----------------------- */
+
+export async function setDefaultMobileMoneyMethod(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const userId = req.user!.id;
+  const id = param(req, "id");
+  if (!Types.ObjectId.isValid(id)) {
+    throw new ValidationError({ id: ["Invalid payment method id"] });
+  }
+
+  await connection();
+  const filter = {
+    _id: new Types.ObjectId(id),
+    userId: new Types.ObjectId(userId),
+    methodType: "MobileMoney" as const,
+  };
+  const method = await PaymentMethod.findOne(filter).select("_id").lean();
+  if (!method) {
+    throw new AppError("Mobile money method not found or unauthorized", 404);
+  }
+
+  await PaymentMethod.updateMany(
+    { userId: new Types.ObjectId(userId), methodType: "MobileMoney" },
+    { $set: { isDefault: false } },
+  );
+  const updated = await PaymentMethod.findOneAndUpdate(
+    filter,
+    { $set: { isDefault: true } },
+    { new: true },
+  ).lean();
+
+  res.json({ data: updated });
 }
 
 /* -------------------------- UPDATE credit card -------------------------- */
