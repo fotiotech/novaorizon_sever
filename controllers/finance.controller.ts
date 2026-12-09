@@ -123,7 +123,13 @@ export async function updateTransactionStatus(
   if (status === "refunded") {
     await Order.findOneAndUpdate(
       { orderNumber: String(transaction.orderId) } as any,
-      { paymentStatus: "refunded" },
+      {
+        $set: {
+          paymentStatus: "refunded",
+          "sellerFulfillments.$[store].payment.status": "refunded",
+        },
+      },
+      { arrayFilters: [{ "store.payment.method": { $ne: "CashOnDelivery" } }] },
     );
   }
 

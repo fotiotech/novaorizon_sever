@@ -2,6 +2,9 @@ import type { Request, Response, NextFunction } from "express";
 import { verifyToken } from "../utils/jwt.js";
 import { ForbiddenError, UnauthorizedError } from "./error.middleware.js";
 import { readSessionToken, resolveAudience } from "../utils/auth-cookies.js";
+import Seller from "../models/Seller.js";
+import User from "../models/User.js";
+import { connection } from "../config/db.js";
 
 function readToken(req: Request): string | null {
   const header = req.headers.authorization;
@@ -115,3 +118,53 @@ export function requireSeller(
     next();
   });
 }
+
+/**
+ * Resolves the signed-in seller's active store and scopes seller operations
+ * to that tenant.
+ */
+function requireSellerStoreAccess(allowSuspended: boolean) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    requireUser(req, res, (err) => {
+      if (err) return next(err);
+      void (async () => {
+        await connection();
+        const seller = await Seller.findOne({
+          ownerUserId: req.user!.id,
+          status: allowSuspended ? { $in: ["approved", "suspended"] } : "approved",
+        })
+          .select("_id ownerUserId status")
+          .lean();
+        if (!seller) {
+          next(new ForbiddenError("An active seller account is required."));
+          return;
+        }
+        // A store may have activated while the owner's existing token is still
+        // valid. Sync the persisted seller role for this request.
+        if (req.user?.role === "customer") {
+          const account: any = await User.findById(req.user.id).select("role");
+          if (account?.role === "customer") {
+            account.role = "seller";
+            await account.save();
+          }
+          if (account?.role === "seller") req.user.role = "seller";
+        }
+        if (req.user?.role !== "seller" && req.user?.role !== "admin") {
+          next(new ForbiddenError());
+          return;
+        }
+        req.seller = {
+          id: String(seller._id),
+          ownerUserId: String(seller.ownerUserId),
+          status: seller.status,
+        };
+        next();
+      })().catch(next);
+    });
+  };
+}
+
+export const requireActiveSeller = requireSellerStoreAccess(false);
+
+/** Existing orders remain accessible while a seller store is suspended. */
+export const requireSellerStoreMember = requireSellerStoreAccess(true);

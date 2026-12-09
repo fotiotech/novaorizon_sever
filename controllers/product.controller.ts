@@ -22,6 +22,7 @@ import { NEW_PRODUCT_DRAFT_KEY } from "../utils/draft-keys.js";
 import { embedProduct } from "../utils/embedProduct.js";
 import { buildEmbeddingText } from "../utils/embedding.js";
 import { deleteS3Object } from "../utils/s3.js";
+import { isValidBarcode } from "../utils/barcode.js";
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
@@ -105,6 +106,14 @@ function normalizeStatus(status: unknown): "draft" | "active" | "inactive" {
   return "draft";
 }
 
+function isEnabledFlag(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value === 1;
+  return ["true", "1", "yes", "on"].includes(
+    String(value ?? "").trim().toLowerCase(),
+  );
+}
+
 function sanitizeProductCode(
   code: any,
 ): { type: string; value: string } | null {
@@ -116,6 +125,81 @@ function sanitizeProductCode(
   const value = raw.value || "";
   if (!type || !value) return null;
   return { type: String(type), value: String(value) };
+}
+
+function normalizeProductCode(code: any): { type: string; value: string } | null {
+  const sanitized = sanitizeProductCode(code);
+  if (!sanitized) return null;
+  const type = sanitized.type.toUpperCase();
+  if (!["EAN", "UPC", "ISBN"].includes(type)) return sanitized;
+  const digits = sanitized.value.replace(/\D/g, "");
+  const validatorType = type === "UPC" ? "UPC-A" : type === "ISBN" ? "ISBN-13" : "EAN-13";
+  if (!isValidBarcode(digits, validatorType)) {
+    throw new ValidationError({ productCode: ["Enter a valid EAN-13, UPC-A, or ISBN-13 barcode."] });
+  }
+  return { type, value: digits };
+}
+
+function normalizedBarcode(code: any): string | null {
+  const normalized = normalizeProductCode(code);
+  if (!normalized || !["EAN", "UPC", "ISBN"].includes(normalized.type)) return null;
+  return normalized.value.length === 12 ? `0${normalized.value}` : normalized.value;
+}
+
+async function assertBarcodeAvailable(
+  code: any,
+  excludeId?: mongoose.Types.ObjectId | null,
+): Promise<string | null> {
+  const normalized = normalizedBarcode(code);
+  if (!normalized) return null;
+  const aliases = [normalized];
+  if (normalized.startsWith("0") && normalized.length === 13) aliases.push(normalized.slice(1));
+  const clauses: Record<string, any>[] = [
+    { normalizedBarcode: normalized },
+    { "productCode.value": { $in: aliases } },
+    { "variants.normalizedBarcode": normalized },
+    { "variants.productCode.value": { $in: aliases } },
+  ];
+  const filter: Record<string, any> = excludeId
+    ? { $and: [{ _id: { $ne: excludeId } }, { $or: clauses }] }
+    : { $or: clauses };
+  const duplicate = await Product.findOne(filter).select("_id name").lean();
+  if (duplicate) {
+    throw new AppError("This barcode is already assigned to another catalog product.", 409);
+  }
+  return normalized;
+}
+
+async function assertVariantBarcodesAvailable(
+  variants: any[],
+  excludeId?: mongoose.Types.ObjectId | null,
+): Promise<void> {
+  const seen = new Set<string>();
+  for (const variant of variants) {
+    const normalized = typeof variant?.normalizedBarcode === "string"
+      ? variant.normalizedBarcode
+      : null;
+    if (!normalized) continue;
+    if (seen.has(normalized)) {
+      throw new AppError("A product code can only identify one variant in this product.", 409);
+    }
+    seen.add(normalized);
+    const aliases = [normalized];
+    if (normalized.startsWith("0") && normalized.length === 13) aliases.push(normalized.slice(1));
+    const filter: Record<string, any> = {
+      $or: [
+        { normalizedBarcode: normalized },
+        { "productCode.value": { $in: aliases } },
+        { "variants.normalizedBarcode": normalized },
+        { "variants.productCode.value": { $in: aliases } },
+      ],
+    };
+    if (excludeId) filter._id = { $ne: excludeId };
+    const duplicate = await Product.findOne(filter).select("_id name").lean();
+    if (duplicate) {
+      throw new AppError("This barcode is already assigned to another catalog variant.", 409);
+    }
+  }
 }
 
 function normalizeVariantValuesMap(
@@ -169,6 +253,8 @@ interface CategoryAttributeInfo {
   requiredCodes: string[];
   variantThemeCodes: Set<string>;
   variantFieldCodes: Set<string>;
+  offerCodes: Set<string>;
+  productCodeFieldCodes: Set<string>;
 }
 
 async function getCategoryAttributeInfo(
@@ -179,31 +265,45 @@ async function getCategoryAttributeInfo(
   const requiredCodes: string[] = [];
   const variantThemeCodes = new Set<string>();
   const variantFieldCodes = new Set<string>();
+  const offerCodes = new Set<string>();
+  const productCodeFieldCodes = new Set<string>();
 
   const walk = (groups: any[]) => {
     for (const group of groups ?? []) {
       const groupCode = normalizeKey(String(group.code ?? ""));
       for (const attr of group.attributes ?? []) {
         if (!attr.code) continue;
+        const code = normalizeKey(attr.code);
+        if (attr.isOffer) {
+          offerCodes.add(code);
+          continue;
+        }
+        if (groupCode === "productCode") productCodeFieldCodes.add(code);
         if (attr.isRequired) {
           if (attr.code !== "sale_price" && attr.code !== "salePrice") {
-            requiredCodes.push(attr.code);
+            requiredCodes.push(code);
           }
         }
         // Attributes flagged `isVariant` in the category property define the
         // variant axes. The group-code convention is kept as a fallback for
         // properties authored before the flag existed.
         if (attr.isVariant || groupCode === "variantThemes")
-          variantThemeCodes.add(normalizeKey(attr.code));
-        if (attr.isVariantAttribute)
-          variantFieldCodes.add(normalizeKey(attr.code));
+          variantThemeCodes.add(code);
+        if (attr.isVariant || attr.isVariantAttribute)
+          variantFieldCodes.add(code);
       }
       if (group.children?.length) walk(group.children);
     }
   };
   for (const set of attributeSets) walk(set.groups);
 
-  return { requiredCodes, variantThemeCodes, variantFieldCodes };
+  return {
+    requiredCodes,
+    variantThemeCodes,
+    variantFieldCodes,
+    offerCodes,
+    productCodeFieldCodes,
+  };
 }
 
 function clampInt(value: unknown, fallback: number): number {
@@ -221,11 +321,12 @@ function variantKey(v: any, themes: string[]): string {
 function sanitizeVariantData(
   payload: Record<string, any>,
   categoryVariantThemes: Set<string>,
+  categoryVariantFields: Set<string>,
   existingVariants: any[] = [],
 ): void {
   const wantsVariants = payload.hasVariants === true;
 
-  if (categoryVariantThemes.size === 0 || !wantsVariants) {
+  if ((categoryVariantThemes.size === 0 && categoryVariantFields.size === 0) || !wantsVariants) {
     payload.hasVariants = false;
     payload.variants = [];
     payload.variantThemes = [];
@@ -239,7 +340,7 @@ function sanitizeVariantData(
         .filter((c: string) => categoryVariantThemes.has(normalizeKey(c)))
     : [];
 
-  if (declaredThemes.length === 0) {
+  if (declaredThemes.length === 0 && categoryVariantFields.size === 0) {
     payload.hasVariants = false;
     payload.variants = [];
     payload.variantThemes = [];
@@ -267,12 +368,15 @@ function sanitizeVariantData(
   //  - `reserved` is never taken from the client
   //  - `quantity` / `lowStockThreshold` are clamped numbers
   const existingByKey = new Map<string, any>();
+  const existingById = new Map<string, any>();
   for (const v of existingVariants ?? []) {
     existingByKey.set(variantKey(v, declaredThemes), v);
+    if (v?.variantId) existingById.set(String(v.variantId), v);
   }
 
   payload.variants = payload.variants.map((v: any) => {
-    const prev = existingByKey.get(variantKey(v, declaredThemes));
+    const prev = (v?.variantId ? existingById.get(String(v.variantId)) : undefined) ??
+      existingByKey.get(variantKey(v, declaredThemes));
     return {
       ...v,
       variantId:
@@ -287,6 +391,18 @@ function sanitizeVariantData(
       reserved: clampInt(prev?.reserved, 0),
     };
   });
+
+  // A category attribute with isVariantAttribute is a product field while
+  // hasVariants=false. When variants are enabled, keep its value only on the
+  // variant rows. Existing root values seed the first row during conversion.
+  if (payload.variants.length > 0) {
+    for (const code of categoryVariantFields) {
+      if (payload[code] !== undefined && payload.variants[0][code] === undefined) {
+        payload.variants[0][code] = payload[code];
+      }
+      delete payload[code];
+    }
+  }
 
   // Keep the product-level stock meaningful for listings/filters.
   payload.quantity = payload.variants.reduce(
@@ -349,6 +465,7 @@ async function prepareProductPayload(formData: any): Promise<PrepareResult> {
 
   const baseData: any = { ...data };
   delete baseData._id;
+  delete baseData.normalizedBarcode;
 
   const nextCategory = coerceRef(data.categoryId);
   const nextBrand = coerceRef(data.brand);
@@ -379,6 +496,7 @@ async function prepareProductPayload(formData: any): Promise<PrepareResult> {
     const missing: string[] = [];
     for (const code of categoryInfo.requiredCodes) {
       const camel = normalizeKey(code);
+      if (isEnabledFlag(data.hasVariants) && categoryInfo.variantFieldCodes.has(camel)) continue;
       const value = data[camel];
       const empty =
         value === undefined ||
@@ -412,15 +530,23 @@ async function prepareProductPayload(formData: any): Promise<PrepareResult> {
 
   if (data.name) payload.slug = generateSlug(data.name, data.department);
 
+  const wantsVariants = isEnabledFlag(data.hasVariants);
   if (data.type && data.value) {
-    payload.productCode = { type: data.type, value: data.value };
-    delete payload.type;
-    delete payload.value;
-  } else if (data.productCode !== undefined) {
-    payload.productCode = sanitizeProductCode(data.productCode);
+    if (wantsVariants) {
+      // The product form moves these category fields into the variant row
+      // when variants are enabled. Keep them available for that migration.
+      payload.type = data.type;
+      payload.value = data.value;
+    } else {
+      payload.productCode = normalizeProductCode({ type: data.type, value: data.value });
+      delete payload.type;
+      delete payload.value;
+    }
+  } else if (data.productCode !== undefined && !wantsVariants) {
+    payload.productCode = normalizeProductCode(data.productCode);
   }
-  if (payload.productCode !== undefined && payload.productCode !== null) {
-    payload.productCode = sanitizeProductCode(payload.productCode);
+  if (!wantsVariants && payload.productCode !== undefined && payload.productCode !== null) {
+    payload.productCode = normalizeProductCode(payload.productCode);
   }
 
   if (
@@ -485,8 +611,65 @@ async function prepareProductPayload(formData: any): Promise<PrepareResult> {
   sanitizeVariantData(
     payload,
     categoryInfo?.variantThemeCodes ?? new Set<string>(),
+    new Set([
+      ...(categoryInfo?.variantFieldCodes ?? []),
+      ...(categoryInfo?.variantThemeCodes ?? []),
+    ]),
     (existingForVariants?.variants as any[]) ?? [],
   );
+
+  if (payload.hasVariants === true && categoryInfo) {
+    const missingVariantFields = categoryInfo.requiredCodes.filter((code) => {
+      const key = normalizeKey(code);
+      if (!categoryInfo!.variantFieldCodes.has(key)) return false;
+      return (payload.variants ?? []).some((variant: any) => {
+        const value = variant?.[key];
+        return value === undefined || value === null || value === "";
+      });
+    });
+    if (missingVariantFields.length) {
+      return { ok: false, error: `Complete required variant fields: ${missingVariantFields.join(", ")}.` };
+    }
+  }
+
+  for (const code of categoryInfo?.offerCodes ?? []) {
+    delete payload[code];
+    for (const variant of Array.isArray(payload.variants) ? payload.variants : []) {
+      delete variant[code];
+      if (variant.attributes && typeof variant.attributes === "object") {
+        delete variant.attributes[code];
+      }
+    }
+  }
+
+  if (payload.hasVariants === true) {
+    payload.productCode = null;
+    payload.normalizedBarcode = null;
+    const productCodeFields = categoryInfo?.productCodeFieldCodes ?? new Set<string>();
+    const codeTypeField = [...productCodeFields].find((code) => code.toLowerCase() === "type");
+    const codeValueField = [...productCodeFields].find((code) => code.toLowerCase() === "value");
+    payload.variants = (payload.variants ?? []).map((variant: any) => {
+      const hasCodeType = codeTypeField && variant[codeTypeField] !== undefined && variant[codeTypeField] !== "";
+      const hasCodeValue = codeValueField && variant[codeValueField] !== undefined && variant[codeValueField] !== "";
+      if (hasCodeType !== hasCodeValue) {
+        throw new AppError("Choose both product code type and value for each variant.", 400);
+      }
+      const rawCode = hasCodeType && hasCodeValue
+        ? { type: variant[codeTypeField!], value: variant[codeValueField!] }
+        : variant.productCode ?? null;
+      const productCode = normalizeProductCode(rawCode);
+      const normalized = normalizedBarcode(productCode);
+      return {
+        ...variant,
+        productCode,
+        ...(normalized ? { normalizedBarcode: normalized } : { normalizedBarcode: null }),
+      };
+    });
+    await assertVariantBarcodesAvailable(payload.variants, providedId);
+  } else if (payload.productCode !== undefined && payload.productCode !== null) {
+    payload.productCode = normalizeProductCode(payload.productCode);
+    payload.normalizedBarcode = await assertBarcodeAvailable(payload.productCode, providedId);
+  }
 
   let existing: any = null;
   if (providedId) {
@@ -768,7 +951,7 @@ export async function createProduct(
   }
 
   const now = new Date();
-  const payload = stripRecreateMarker({
+  const payload: Record<string, any> = stripRecreateMarker({
     ...prepared.payload,
     createdAt: now,
     updatedAt: now,
@@ -778,6 +961,10 @@ export async function createProduct(
   if (typeof rawSourceId === "string" && HEX_24.test(rawSourceId.trim())) {
     sourceObjectId = new mongoose.Types.ObjectId(rawSourceId.trim());
   }
+  payload.normalizedBarcode = await assertBarcodeAvailable(
+    payload.productCode,
+    sourceObjectId,
+  );
 
   let usedTransaction = false;
   let deletedSourceId: string | null = null;
@@ -861,7 +1048,10 @@ export async function updateProduct(
   payload.updatedAt = new Date();
 
   if (payload.productCode !== undefined) {
-    payload.productCode = sanitizeProductCode(payload.productCode);
+    payload.productCode = normalizeProductCode(payload.productCode);
+    payload.normalizedBarcode = await assertBarcodeAvailable(payload.productCode, objectId);
+  } else {
+    delete payload.normalizedBarcode;
   }
   if (payload.brand === undefined) delete payload.brand;
   if (payload.categoryId === undefined) delete payload.categoryId;

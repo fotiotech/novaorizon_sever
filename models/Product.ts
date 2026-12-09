@@ -50,6 +50,8 @@ export interface IProductStats {
 
 export interface IProduct {
   productCode: IProductCode | null;
+  /** Canonical GTIN used for global catalog de-duplication. */
+  normalizedBarcode?: string | null;
   name: string;
   name_autocomplete: string;
   sku: string;
@@ -125,6 +127,7 @@ const ReviewSchema = new Schema(
 const ProductSchema = new Schema(
   {
     productCode: { type: ProductCodeSchema, default: null },
+    normalizedBarcode: { type: String, default: null, trim: true },
     name: { type: String, trim: true, default: "" },
     name_autocomplete: { type: String, trim: true, default: "" },
     sku: { type: String, trim: true, default: "" },
@@ -236,6 +239,22 @@ ProductSchema.pre("findOneAndUpdate", function (this: any) {
 });
 
 ProductSchema.index({ slug: 1 }, { unique: true });
+ProductSchema.index(
+  { normalizedBarcode: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { normalizedBarcode: { $type: "string" } },
+  },
+);
+ProductSchema.index(
+  { "variants.normalizedBarcode": 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      "variants.normalizedBarcode": { $type: "string" },
+    },
+  },
+);
 ProductSchema.index({ sku: 1 });
 ProductSchema.index({ status: 1, createdAt: -1 });
 ProductSchema.index({ status: 1, categoryId: 1, createdAt: -1 });

@@ -1,13 +1,16 @@
 import { randomBytes } from "node:crypto";
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
+import SellerListing from "../models/SellerListing.js";
 import Order from "../models/Order.js";
 import Shipping from "../models/Shipping.js";
 import Address from "../models/Address.js";
 import { PaymentMethod } from "../models/PaymentMethod.js";
 import { connection } from "../config/db.js";
 import { quoteShippingPrice } from "./shipping-price.js";
+import { releaseOrderItem, reserveSellerListing } from "./inventory.js";
 import { notifyAdminsAboutNewOrder } from "./notification.service.js";
+import { expireUnconfirmedSellerFulfillments, sellerConfirmationTimeoutMs } from "./seller-fulfillment.js";
 import {
   previewCartDiscounts,
   type Cart as PromotionCart,
@@ -25,6 +28,7 @@ export interface CheckoutItemInput {
   productId: string;
   quantity: number;
   variant?: string;
+  sellerListingId?: string;
 }
 
 export interface CheckoutAddress {
@@ -47,7 +51,8 @@ export interface CreateCheckoutOrderInput {
   paymentMethod: string;
   paymentMethodId?: string | null;
   paymentPhone?: string | null;
-  guest?: { firstName?: string; lastName?: string; email?: string };
+  customerPhone?: string | null;
+  guest?: { firstName?: string; lastName?: string; email?: string; phone?: string };
   notes?: string;
 }
 
@@ -77,6 +82,7 @@ export interface CheckoutOrderSummary {
   statusHistory: Array<{ status: string; at?: string; note?: string }>;
   returnReason?: string;
   returnRequestedAt?: string;
+  returnStatus: string;
   refundAmount: number;
   refundStatus: string;
   cancellationReason?: string;
@@ -96,6 +102,29 @@ export interface CheckoutOrderSummary {
     price: number;
     variantId?: string;
     variantLabel?: string;
+    sellerName?: string;
+  }>;
+  sellerFulfillments?: Array<{
+    id: string;
+    sellerName: string;
+    status: string;
+    codStatus: string;
+    codAmount: number;
+    deliveryFee: number;
+    returnStatus: string;
+    returnStatusNote?: string | null;
+    returnItemsVerifiedAt?: string | null;
+    deliveryEstimateDays: number;
+    deliveryInstructions?: string | null;
+    payment?: {
+      method: string;
+      status: string;
+      amount: number;
+      currency: string;
+      provider?: string | null;
+      providerReference?: string | null;
+      payout: { status: string; payoutId?: string | null; batchId?: string | null; eligibleAt?: string | null };
+    };
   }>;
   shippingAddress: CompleteAddress & { carrier?: string };
   billingAddress: CompleteAddress;
@@ -158,11 +187,11 @@ export function toCheckoutSummary(order: any): CheckoutOrderSummary {
     paymentMethod: String(order.paymentMethod ?? ""),
     inventoryStatus: String(order.inventoryStatus ?? "pending"),
     shippingStatus: String(order.shippingStatus ?? "pending"),
-    shippingDate: order.shippingDate
-      ? new Date(order.shippingDate).toISOString()
+    shippingDate: order.shippingDate || order.shippedAt
+      ? new Date(order.shippingDate ?? order.shippedAt).toISOString()
       : undefined,
-    deliveryDate: order.deliveryDate
-      ? new Date(order.deliveryDate).toISOString()
+    deliveryDate: order.deliveryDate || order.deliveredAt
+      ? new Date(order.deliveryDate ?? order.deliveredAt).toISOString()
       : undefined,
     statusHistory: (order.statusHistory ?? []).map((event: any) => ({
       status: String(event.status ?? ""),
@@ -173,6 +202,7 @@ export function toCheckoutSummary(order: any): CheckoutOrderSummary {
     returnRequestedAt: order.returnRequestedAt
       ? new Date(order.returnRequestedAt).toISOString()
       : undefined,
+    returnStatus: String(order.returnStatus ?? "not_requested"),
     refundAmount: Number(order.refundAmount) || 0,
     refundStatus: String(order.refundStatus ?? "not_applicable"),
     cancellationReason: order.cancellationReason
@@ -188,6 +218,35 @@ export function toCheckoutSummary(order: any): CheckoutOrderSummary {
       price: Number(p.price) || 0,
       variantId: p.variantId ? String(p.variantId) : undefined,
       variantLabel: p.variantLabel ? String(p.variantLabel) : undefined,
+      sellerName: p.sellerName ? String(p.sellerName) : undefined,
+      sellerCancelled: p.sellerCancelled === true,
+    })),
+    sellerFulfillments: (order.sellerFulfillments ?? []).map((group: any) => ({
+      id: String(group._id),
+      sellerName: String(group.sellerName ?? "Seller"),
+      status: String(group.status ?? "awaiting_seller_confirmation"),
+      codStatus: String(group.codStatus ?? "cash_due"),
+      codAmount: Number(group.codAmount) || 0,
+      deliveryFee: Number(group.deliveryFee) || 0,
+      returnStatus: String(group.returnStatus ?? "not_requested"),
+      returnStatusNote: group.returnStatusNote ? String(group.returnStatusNote) : null,
+      returnItemsVerifiedAt: group.returnItemsVerifiedAt ? new Date(group.returnItemsVerifiedAt).toISOString() : null,
+      deliveryEstimateDays: Number(group.deliveryEstimateDays) || 3,
+      deliveryInstructions: group.deliveryInstructions ? String(group.deliveryInstructions) : undefined,
+      payment: group.payment ? {
+        method: String(group.payment.method ?? ""),
+        status: String(group.payment.status ?? "pending"),
+        amount: Number(group.payment.amount) || 0,
+        currency: String(group.payment.currency ?? "XAF"),
+        provider: group.payment.provider ? String(group.payment.provider) : null,
+        providerReference: group.payment.providerReference ? String(group.payment.providerReference) : null,
+        payout: {
+          status: String(group.payment.payout?.status ?? "not_configured"),
+          payoutId: group.payment.payout?.payoutId ? String(group.payment.payout.payoutId) : null,
+          batchId: group.payment.payout?.batchId ? String(group.payment.payout.batchId) : null,
+          eligibleAt: group.payment.payout?.eligibleAt ? new Date(group.payment.payout.eligibleAt).toISOString() : null,
+        },
+      } : undefined,
     })),
     shippingAddress: {
       street: String(order.shippingAddress?.street ?? ""),
@@ -260,8 +319,15 @@ export async function createCheckoutOrder(
   input: CreateCheckoutOrderInput,
   actor: CheckoutActor,
 ): Promise<CreateCheckoutOrderResult> {
+  const reservedSellerStock: Array<{
+    listingId: string;
+    listingVariantId: string | null;
+    quantity: number;
+  }> = [];
+  let orderCommitted = false;
   try {
     await connection();
+    await expireUnconfirmedSellerFulfillments();
 
     const userId = actor.userId ?? null;
     const guestId = userId ? null : (actor.guestId ?? null);
@@ -336,11 +402,29 @@ export async function createCheckoutOrder(
       status: { $nin: ["draft", "inactive"] },
     })
       .select(
-        "name price listPrice images quantity status categoryId brand variants",
+        "name price listPrice images quantity status categoryId brand hasVariants variants",
       )
       .lean();
 
     const productMap = new Map(products.map((p: any) => [String(p._id), p]));
+    const listingDocs: any[] = await SellerListing.find({
+      productId: { $in: products.map((p: any) => p._id) },
+      isActive: true,
+    })
+      .populate({
+        path: "sellerId",
+        select: "businessName status deliveryFee freeDeliveryThreshold deliveryRegions estimatedDeliveryDays pickupAddress deliveryInstructions",
+        match: { status: "approved" },
+      })
+      .lean();
+    const listingsByProduct = new Map<string, any[]>();
+    for (const listing of listingDocs) {
+      if (!listing.sellerId) continue;
+      const key = String(listing.productId);
+      const rows = listingsByProduct.get(key) ?? [];
+      rows.push(listing);
+      listingsByProduct.set(key, rows);
+    }
 
     const orderProducts: Array<{
       productId: mongoose.Types.ObjectId;
@@ -349,6 +433,12 @@ export async function createCheckoutOrder(
       price: number;
       variantId?: string | null;
       variantLabel?: string | null;
+      sellerId?: mongoose.Types.ObjectId | null;
+      sellerName?: string | null;
+      listingId?: mongoose.Types.ObjectId | null;
+      listingVariantId?: string | null;
+      inventoryDeducted?: boolean;
+      sellerSku?: string | null;
     }> = [];
     const variantReservations: Array<{
       productId: string;
@@ -356,6 +446,13 @@ export async function createCheckoutOrder(
       quantity: number;
     }> = [];
     const promoItems: PromotionCart["items"] = [];
+    const fulfillmentBySeller = new Map<string, {
+      seller: any;
+      itemIndexes: number[];
+      subtotal: number;
+      deliveryFee: number;
+    }>();
+    let legacyLineCount = 0;
 
     for (const item of items) {
       const product: any = productMap.get(clean(item.productId, 40));
@@ -372,27 +469,57 @@ export async function createCheckoutOrder(
       }
 
       const variant = item.variant ? findVariant(product, item.variant) : null;
+      if (item.variant && !variant) {
+        return { success: false, error: "One of the selected product variants is no longer available." };
+      }
 
-      // Per-variant stock wins; `reserved` holds units promised to open orders.
-      const available = variant
-        ? Math.max(
+      const productListings = listingsByProduct.get(String(product._id)) ?? [];
+      const wantedVariantId = variant ? String(variantIdentity(variant) ?? item.variant) : null;
+      const sellerCandidates = productListings
+        .map((listing: any) => {
+          const listingVariant = wantedVariantId
+            ? (listing.variants ?? []).find((entry: any) => String(entry.variantId) === wantedVariantId && entry.isActive !== false)
+            : null;
+          if (product.hasVariants && !listingVariant) return null;
+          if (!product.hasVariants && (listing.variants ?? []).length > 0) return null;
+          if (item.sellerListingId && String(listing._id) !== String(item.sellerListingId)) return null;
+          const price = Number(listingVariant?.price ?? listing.price) || 0;
+          const available = Math.max(
             0,
-            (Number(variant.quantity) || 0) - (Number(variant.reserved) || 0),
-          )
-        : Number(product.quantity) || 0;
+            Number(listingVariant?.quantity ?? listing.quantity) - Number(listingVariant?.reserved ?? listing.reserved ?? 0),
+          );
+          return { listing, listingVariant, price, available };
+        })
+        .filter(Boolean)
+        .sort((a: any, b: any) => a.price - b.price) as Array<any>;
+      const selectedSellerOffer = sellerCandidates.find((candidate) => candidate.available >= quantity);
+      if (item.sellerListingId && !selectedSellerOffer) {
+        return { success: false, error: "The selected seller offer is unavailable or out of stock." };
+      }
 
-      if (available < quantity) {
+      // Prefer the lowest-priced approved seller offer. Existing catalog items
+      // without marketplace listings continue using the legacy product stock.
+      const sellerOffer = selectedSellerOffer;
+      if (sellerCandidates.length > 0 && !sellerOffer) {
         return {
           success: false,
-          error: `Only ${available} unit(s) of ${product.name || "this item"} are available.`,
+          error: `The selected quantity of ${product.name || "this item"} is not available from a seller.`,
         };
       }
 
-      let unitPrice = Number(product.price) || Number(product.listPrice) || 0;
-      const variantPrice = Number(variant?.price);
-      if (Number.isFinite(variantPrice) && variantPrice > 0) {
-        unitPrice = variantPrice;
+      // Per-variant stock wins for legacy catalog products; seller listings
+      // carry their own stock pool, isolated per tenant.
+      const legacyAvailable = variant
+        ? Math.max(0, (Number(variant.quantity) || 0) - (Number(variant.reserved) || 0))
+        : Number(product.quantity) || 0;
+      const available = sellerOffer ? sellerOffer.available : legacyAvailable;
+      if (available < quantity) {
+        return { success: false, error: `Only ${available} unit(s) of ${product.name || "this item"} are available.` };
       }
+
+      let unitPrice = sellerOffer?.price ?? (Number(product.price) || Number(product.listPrice) || 0);
+      const variantPrice = Number(variant?.price);
+      if (!sellerOffer && Number.isFinite(variantPrice) && variantPrice > 0) unitPrice = variantPrice;
 
       if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
         return {
@@ -402,7 +529,7 @@ export async function createCheckoutOrder(
       }
 
       const reservationId = variantIdentity(variant);
-      if (variant) {
+      if (variant && !sellerOffer) {
         const variantIndex = product.variants.findIndex(
           (v: any) =>
             String(v?.variantId ?? "") === String(reservationId ?? "") ||
@@ -419,6 +546,8 @@ export async function createCheckoutOrder(
         }
       }
 
+      const itemIndex = orderProducts.length;
+      const seller = sellerOffer?.listing.sellerId;
       orderProducts.push({
         productId: new mongoose.Types.ObjectId(String(product._id)),
         name: clean(product.name, 200) || "Product",
@@ -426,7 +555,28 @@ export async function createCheckoutOrder(
         price: unitPrice,
         variantId: reservationId,
         variantLabel: variantLabel(variant),
+        sellerId: seller ? new mongoose.Types.ObjectId(String(seller._id)) : null,
+        sellerName: seller?.businessName ?? null,
+        listingId: sellerOffer ? new mongoose.Types.ObjectId(String(sellerOffer.listing._id)) : null,
+        listingVariantId: sellerOffer?.listingVariant ? String(sellerOffer.listingVariant.variantId) : null,
+        inventoryDeducted: false,
+        sellerSku: sellerOffer?.listing.sellerSku ?? null,
       });
+
+      if (sellerOffer && seller) {
+        const key = String(seller._id);
+        const group = fulfillmentBySeller.get(key) ?? {
+          seller,
+          itemIndexes: [],
+          subtotal: 0,
+          deliveryFee: 0,
+        };
+        group.itemIndexes.push(itemIndex);
+        group.subtotal += unitPrice * quantity;
+        fulfillmentBySeller.set(key, group);
+      } else {
+        legacyLineCount += 1;
+      }
 
       promoItems.push({
         productId: String(product._id),
@@ -437,13 +587,33 @@ export async function createCheckoutOrder(
       });
     }
 
+    if (fulfillmentBySeller.size > 0 && paymentMethod !== "CashOnDelivery") {
+      return {
+        success: false,
+        error: "Seller listings currently support seller-coordinated cash on delivery only.",
+      };
+    }
+    if (fulfillmentBySeller.size > 0 && legacyLineCount > 0) {
+      return {
+        success: false,
+        error: "Seller marketplace items and Novaorizon-managed items must be checked out separately for now.",
+      };
+    }
+    const customerPhone = clean(input.customerPhone ?? input.guest?.phone, 40);
+    if (fulfillmentBySeller.size > 0 && !customerPhone) {
+      return {
+        success: false,
+        error: "Add a phone number so the seller can coordinate COD delivery.",
+      };
+    }
+
     const subtotal = orderProducts.reduce(
       (sum, p) => sum + p.price * p.quantity,
       0,
     );
 
     let shippingCost = 0;
-    if (input.carrierId) {
+    if (legacyLineCount > 0 && input.carrierId) {
       try {
         shippingCost = await quoteShippingPrice(
           clean(input.carrierId, 40),
@@ -455,6 +625,53 @@ export async function createCheckoutOrder(
           error: "Shipping is not available for the selected address.",
         };
       }
+    }
+
+    const destinationRegions = new Set(
+      [shippingAddress.region, shippingAddress.city]
+        .map((value) => value.trim().toLocaleLowerCase())
+        .filter(Boolean),
+    );
+    for (const group of fulfillmentBySeller.values()) {
+      const seller = group.seller;
+      const sellerCountry = clean(seller.pickupAddress?.country, 2).toUpperCase();
+      const countryName = sellerCountry
+        ? new Intl.DisplayNames(["en"], { type: "region" }).of(sellerCountry)
+        : undefined;
+      const countryMatches =
+        !sellerCountry ||
+        sellerCountry === shippingAddress.country.trim().toUpperCase() ||
+        countryName?.toLocaleLowerCase() === shippingAddress.country.trim().toLocaleLowerCase();
+      if (!countryMatches) {
+        return {
+          success: false,
+          error: `${seller.businessName} does not deliver to the selected country.`,
+        };
+      }
+      const allowedRegions = (seller.deliveryRegions ?? [])
+        .map((value: unknown) => clean(value, 100).toLocaleLowerCase())
+        .filter(Boolean);
+      if (
+        !allowedRegions.includes("all") &&
+        !allowedRegions.includes("*") &&
+        !allowedRegions.some((region: string) => destinationRegions.has(region))
+      ) {
+        return {
+          success: false,
+          error: `${seller.businessName} does not deliver to the selected city or region.`,
+        };
+      }
+      const freeThreshold = seller.freeDeliveryThreshold == null
+        ? null
+        : Number(seller.freeDeliveryThreshold);
+      group.deliveryFee =
+        freeThreshold !== null &&
+        Number.isFinite(freeThreshold) &&
+        freeThreshold >= 0 &&
+        group.subtotal >= freeThreshold
+          ? 0
+          : Math.max(0, Number(seller.deliveryFee) || 0);
+      shippingCost += group.deliveryFee;
     }
 
     const promoCart: PromotionCart = {
@@ -477,6 +694,49 @@ export async function createCheckoutOrder(
       ),
     );
     const total = Math.max(0, subtotal + shippingCost - discount);
+    const sellerFulfillmentEntries = Array.from(fulfillmentBySeller.values());
+    let allocatedStoreAmount = 0;
+    const sellerFulfillments = sellerFulfillmentEntries.map((group, index) => {
+      // Split the final order discount across each seller's full payable amount
+      // (items plus delivery). This keeps the cash due to all sellers equal to
+      // the customer-facing order total, including free-shipping promotions.
+      const groupGross = group.subtotal + group.deliveryFee;
+      const orderGross = subtotal + shippingCost;
+      const discountShare = orderGross > 0
+        ? Math.min(groupGross, discount * (groupGross / orderGross))
+        : 0;
+      const codAmount = index === sellerFulfillmentEntries.length - 1
+        ? Math.max(0, Math.round(total - allocatedStoreAmount))
+        : Math.max(0, Math.round(groupGross - discountShare));
+      allocatedStoreAmount += codAmount;
+      return {
+        sellerId: new mongoose.Types.ObjectId(String(group.seller._id)),
+        sellerName: clean(group.seller.businessName, 120) || "Seller",
+        itemIndexes: group.itemIndexes,
+        status: "awaiting_seller_confirmation" as const,
+        confirmationDeadline: new Date(Date.now() + sellerConfirmationTimeoutMs()),
+        codStatus: "cash_due" as const,
+        subtotal: group.subtotal,
+        deliveryFee: group.deliveryFee,
+        codAmount,
+        payment: {
+          method: paymentMethod,
+          status: paymentMethod === "CashOnDelivery" ? "cod_pending" as const : "pending" as const,
+          amount: codAmount,
+          currency: "XAF" as const,
+          provider: paymentMethod === "MobileMoney" ? "monetbil" : null,
+          providerReference: null,
+          paidAt: null,
+          payout: {
+            status: paymentMethod === "MobileMoney" ? "not_configured" as const : "not_applicable" as const,
+            payoutId: null,
+          },
+        },
+        deliveryEstimateDays: Number(group.seller.estimatedDeliveryDays) || 3,
+        deliveryInstructions: clean(group.seller.deliveryInstructions, 1000) || null,
+        deliveryRegion: shippingAddress.region,
+      };
+    });
 
     let billingAddressId: mongoose.Types.ObjectId | null = null;
     if (
@@ -546,21 +806,51 @@ export async function createCheckoutOrder(
       orderNumber = makeOrderNumber();
     }
 
+    for (const line of orderProducts) {
+      if (!line.listingId) continue;
+      const listingId = String(line.listingId);
+      const listingVariantId = line.listingVariantId ?? null;
+      const reserved = await reserveSellerListing(
+        listingId,
+        listingVariantId,
+        line.quantity,
+      );
+      if (!reserved) {
+        for (const prior of reservedSellerStock) {
+          await releaseOrderItem({
+            listingId: prior.listingId,
+            listingVariantId: prior.listingVariantId,
+            quantity: prior.quantity,
+          });
+        }
+        reservedSellerStock.length = 0;
+        return {
+          success: false,
+          error: "A seller offer just sold out. Refresh your cart and try again.",
+        };
+      }
+      reservedSellerStock.push({ listingId, listingVariantId, quantity: line.quantity });
+    }
+
     const created: any = await Order.create({
       orderNumber,
       idempotencyKey,
       userId: userId ? new mongoose.Types.ObjectId(userId) : null,
       guestId,
       email,
+      customerPhone: customerPhone || null,
       firstName,
       lastName,
       products: orderProducts,
+      sellerFulfillments,
       subtotal,
       tax: 0,
       shippingCost,
       discount,
       total,
-      paymentStatus: "pending",
+      paymentStatus: sellerFulfillments.length > 0 && paymentMethod === "CashOnDelivery"
+        ? "cod_pending"
+        : "pending",
       paymentMethod,
       paymentMethodId,
       paymentPhone: clean(input.paymentPhone, 24).replace(/[^\d+]/g, "") || null,
@@ -587,6 +877,7 @@ export async function createCheckoutOrder(
         calculationType: a.calculationType,
       })),
     });
+    orderCommitted = true;
 
     // Reserve the variant units for this order. Best-effort: quantity was
     // checked above; the positional increment keeps concurrent orders from
@@ -620,6 +911,15 @@ export async function createCheckoutOrder(
       reused: false,
     };
   } catch (error: any) {
+    if (!orderCommitted) {
+      for (const reserved of reservedSellerStock) {
+        await releaseOrderItem({
+          listingId: reserved.listingId,
+          listingVariantId: reserved.listingVariantId,
+          quantity: reserved.quantity,
+        }).catch(() => undefined);
+      }
+    }
     console.error("[createCheckoutOrder] failed:", error?.message ?? error);
     return { success: false, error: "Unable to create the order." };
   }

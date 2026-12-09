@@ -1,5 +1,7 @@
 import type { Request, Response } from "express";
 import { connection } from "../config/db.js";
+import { expireUnconfirmedSellerFulfillments } from "../utils/seller-fulfillment.js";
+import { isInsideReturnWindow } from "../utils/return-window.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
 import { consumeRateLimit } from "../utils/rate-limit.js";
 import { createMonetbilLink } from "../utils/monetbil.js";
@@ -73,6 +75,7 @@ export async function getOrder(req: Request, res: Response): Promise<void> {
   }
 
   await connection();
+  await expireUnconfirmedSellerFulfillments();
   const order = await getCheckoutOrder(orderNumber, actorFrom(req));
   if (!order) throw new AppError("Order not found", 404);
 
@@ -107,6 +110,7 @@ export async function startOrderPayment(
   }
 
   await connection();
+  await expireUnconfirmedSellerFulfillments();
   const order: any = await Order.findOne({ orderNumber }).lean();
   if (!order) throw new AppError("Order not found.", 404);
 
@@ -234,6 +238,7 @@ export async function listMyOrders(
   }
 
   await connection();
+  await expireUnconfirmedSellerFulfillments();
 
   const page = Math.max(1, Number(req.query.page) || 1);
   const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
@@ -310,6 +315,7 @@ export async function requestOrderReturn(
   if (!reason) throw new ValidationError({ reason: ["Please enter a reason"] });
 
   await connection();
+  await expireUnconfirmedSellerFulfillments();
   const order: any = await Order.findOne({ orderNumber });
   if (!order) throw new AppError("Order not found", 404);
 
@@ -330,11 +336,21 @@ export async function requestOrderReturn(
   if (order.paymentStatus !== "paid") {
     throw new AppError("Only paid orders can be returned or refunded.", 400);
   }
+  if (order.deliveredAt && !isInsideReturnWindow(new Date(order.deliveredAt))) {
+    throw new AppError("The 15-business-day return window for this order has closed.", 409);
+  }
 
   order.orderStatus = "return_requested";
+  order.returnStatus = "requested";
   order.returnReason = reason;
   const now = new Date();
   order.returnRequestedAt = now;
+  for (const group of order.sellerFulfillments ?? []) {
+    if (group.status === "delivered") {
+      group.returnStatus = "requested";
+      group.returnStatusNote = reason;
+    }
+  }
   order.statusHistory = [
     ...(order.statusHistory ?? []),
     { status: "return_requested", at: now, note: reason },
@@ -347,7 +363,7 @@ export async function requestOrderReturn(
     title: "Return request received",
     message: `Your return request for order #${order.orderNumber} was submitted for review.`,
     type: "order",
-    data: { returnStatus: "pending", orderStatus: "return_requested" },
+    data: { returnStatus: "requested", orderStatus: "return_requested" },
   }).catch((err) => {
     console.error("[requestOrderReturn] customer notification failed:", err);
   });
@@ -411,6 +427,14 @@ export async function cancelMyOrder(
         paymentStatus: isPaid ? "paid" : "cancelled",
         refundAmount: isPaid ? Number(order.total) || 0 : 0,
         refundStatus: isPaid ? "pending" : "not_applicable",
+        ...(!isPaid
+          ? {
+              "sellerFulfillments.$[store].status": "cancelled",
+              "sellerFulfillments.$[store].codStatus": "not_collected",
+              "sellerFulfillments.$[store].payment.status": "cancelled",
+              "sellerFulfillments.$[store].payment.payout.status": "not_applicable",
+            }
+          : {}),
       },
       $push: {
         statusHistory: {
@@ -421,7 +445,11 @@ export async function cancelMyOrder(
         },
       },
     },
-    { new: true, runValidators: true },
+    {
+      new: true,
+      runValidators: true,
+      ...(!isPaid ? { arrayFilters: [{ "store.sellerId": { $exists: true } }] } : {}),
+    },
   );
   if (!updated) {
     throw new AppError(

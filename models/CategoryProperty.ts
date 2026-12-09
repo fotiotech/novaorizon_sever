@@ -20,6 +20,7 @@ export interface ICategoryProperty extends Document {
         isHighlight: boolean;
         isVariant: boolean;
         isVariantAttribute: boolean;
+        isOffer: boolean;
       }[];
     }[];
   }[];
@@ -61,6 +62,7 @@ const CategoryPropertySchema = new Schema<ICategoryProperty>(
                 isHighlight: { type: Boolean, default: false },
                 isVariant: { type: Boolean, default: false },
                 isVariantAttribute: { type: Boolean, default: false },
+                isOffer: { type: Boolean, default: false },
               },
             ],
           },

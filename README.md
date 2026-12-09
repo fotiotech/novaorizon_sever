@@ -55,3 +55,82 @@ vercel.json + api/ live here). The project is already linked via `.vercel/`.
 ## Endpoints
 
 `GET /api/health` is the liveness probe used by `test:build` and by hosts.
+
+## Marketplace seller operations
+
+Seller stores activate after the required store setup validates. Admins can
+suspend or reactivate a store from the Seller stores area; every change needs
+a reason and is recorded in the store's status history. A suspended store's
+offers are hidden and it cannot accept new listings or orders, while existing
+fulfillments remain available to the seller and admins.
+
+Seller COD fulfillments default to a 24-hour confirmation window. Set
+`SELLER_CONFIRMATION_TIMEOUT_HOURS` to a value from 1 to 168 to change it. The
+long-running `server/server.ts` process expires overdue confirmations every
+five minutes, cancels the affected seller portion, and releases its reserved
+stock. A seller rejection has the same cancellation and stock-release effect.
+
+Each seller fulfillment also stores that store's payment method, allocated
+amount, provider reference, payment status, and payout state. COD collection
+updates the store's payment record directly; it is not included in platform
+Monetbil withdrawals. Store owners can save the destination beneficiary name,
+Cameroon Mobile Money number, and operator under **Seller tools → Payout
+settings**. Legacy order payments are backfilled as history and are not
+eligible for a second payout.
+
+Monetbil disbursements are grouped into one scheduled batch per store each
+Monday at 09:00 Africa/Douala. Only paid online allocations are eligible, and
+each order is held through the existing 15-business-day return window. The
+allocation amount includes that store's delivery fee. COD is paid directly to
+the store and is never included in platform withdrawals. Disbursements are off by default. Enable them only
+after Monetbil confirms your service is approved for withdrawals and the
+marketplace flow is acceptable:
+
+```env
+MONETBIL_DISBURSEMENTS_ENABLED=true
+MONETBIL_PAYOUT_SERVICE_KEY=...
+MONETBIL_PAYOUT_SERVICE_SECRET=...
+MONETBIL_PAYOUT_NOTIFICATION_URL=https://api.novaorizon.com/api/monetbil/payout-notify
+MONETBIL_PAYOUT_NOTIFY_TOKEN=...
+```
+
+Payout-specific credentials override the existing Monetbil service
+credentials. The endpoint falls back to `MONETBIL_SERVICE_KEY` and
+`MONETBIL_SECRET` when the payout-specific values are empty, after Monetbil
+confirms that service is enabled for withdrawals. The callback URL/token are
+optional; without them queued transfers stay in `processing` until reconciled. A network timeout becomes `unknown` and blocks another
+attempt because Monetbil may already have accepted the withdrawal. Never retry
+an `unknown` batch until its status is checked in Monetbil. Failed allocations
+can be retried in the next weekly batch. The public Monetbil payout reference
+is sandbox documentation and does not establish marketplace split settlement
+or seller submerchant onboarding.
+
+Return approval only authorizes the customer to return the goods. Each store
+must confirm receipt and verify its returned items before its COD refund is
+due; it separately records when it has paid that refund to the customer. Items
+are restocked after verification. A multi-store order is marked refunded only
+after every active store confirms its refund.
+
+## Legacy catalog and order migration
+
+The migration script runs in read-only dry-run mode unless `--apply` is
+provided. Use `--include-legacy-orders` to move the remaining active product
+stock into the seller's listings, attach legacy order lines to the store, and
+reserve stock for open orders. Orders whose old product record no longer
+exists are retained with the order and marked as having untracked legacy stock.
+Seller COD orders enter the seller fulfillment flow; other payment methods are
+visible in the seller Orders list as read-only and stay in Novaorizon's payment flow.
+
+To attach per-store payment snapshots to existing seller fulfillment groups,
+preview then apply:
+
+```powershell
+pnpm exec tsx scripts/backfill-store-payment-snapshots.ts
+pnpm exec tsx scripts/backfill-store-payment-snapshots.ts --apply
+```
+
+```powershell
+pnpm exec tsx scripts/migrate-legacy-catalog-to-seller.ts <storeId> <adminUserId> --include-legacy-orders
+pnpm exec tsx scripts/migrate-legacy-catalog-to-seller.ts <storeId> <adminUserId> --include-legacy-orders --apply
+pnpm exec tsx scripts/audit-seller-catalog-migration.ts <storeId> <adminUserId>
+```

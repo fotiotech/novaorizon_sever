@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
 import Brand from "../models/Brand.js";
+import SellerListing from "../models/SellerListing.js";
 import Carrier from "../models/Carrier.js";
 import { Block } from "../models/Block.js";
 import { resolveBlock } from "../utils/block-resolve.js";
@@ -28,7 +29,107 @@ import { AppError, ValidationError } from "../middleware/error.middleware.js";
 const HIDDEN_STATUSES: Array<"draft" | "inactive"> = ["draft", "inactive"];
 
 const LIST_FIELDS =
-  "name slug sku images price listPrice quantity brand categoryId tags status createdAt updatedAt";
+  "name slug sku images price listPrice quantity brand categoryId tags status createdAt updatedAt hasVariants variants";
+
+/** Add approved seller listings to the shared product response. The public
+ * storefront uses the lowest-priced available listing as its default offer;
+ * checkout validates stock and price again on the server. */
+async function attachSellerOffers(products: any[]): Promise<void> {
+  if (!products.length) return;
+  const byId = new Map(products.map((product) => [String(product._id), product]));
+  const listings: any[] = await SellerListing.find({
+    productId: { $in: products.map((p) => p._id) },
+    isActive: true,
+  })
+    .populate({
+      path: "sellerId",
+      select: "businessName slug status deliveryFee freeDeliveryThreshold deliveryRegions estimatedDeliveryDays deliveryInstructions",
+      match: { status: "approved" },
+    })
+    .lean();
+
+  const grouped = new Map<string, any[]>();
+  for (const listing of listings) {
+    if (!listing.sellerId) continue;
+    const key = String(listing.productId);
+    const rows = grouped.get(key) ?? [];
+    rows.push(listing);
+    grouped.set(key, rows);
+  }
+
+  for (const [productId, rows] of grouped) {
+    const product = byId.get(productId);
+    if (!product) continue;
+    const offers = rows.map((listing) => ({
+      _id: String(listing._id),
+      sellerId: String(listing.sellerId._id),
+      sellerName: listing.sellerId.businessName,
+      sellerSlug: listing.sellerId.slug,
+      price: Number(listing.price) || 0,
+      availableQuantity: Math.max(0, (Number(listing.quantity) || 0) - (Number(listing.reserved) || 0)),
+      condition: listing.condition ?? "new",
+      deliveryFee: Number(listing.sellerId.deliveryFee) || 0,
+      freeDeliveryThreshold: listing.sellerId.freeDeliveryThreshold ?? null,
+      deliveryRegions: listing.sellerId.deliveryRegions ?? [],
+      estimatedDeliveryDays: Number(listing.sellerId.estimatedDeliveryDays) || 3,
+      deliveryInstructions: listing.sellerId.deliveryInstructions ?? null,
+      variants: listing.variants ?? [],
+    }));
+    product.sellerOffers = offers;
+    product.sellerOfferCount = offers.length;
+
+    if (product.hasVariants && Array.isArray(product.variants)) {
+      product.variants = product.variants.map((variant: any) => {
+        const variantId = String(variant.variantId ?? variant._id ?? variant.sku ?? "");
+        const variantOffers = offers
+          .flatMap((offer: any) =>
+            offer.variants
+              .filter((entry: any) => entry.isActive !== false && String(entry.variantId) === variantId)
+              .map((entry: any) => ({
+                ...entry,
+                sellerListingId: offer._id,
+                sellerId: offer.sellerId,
+                sellerName: offer.sellerName,
+                sellerSlug: offer.sellerSlug,
+                deliveryFee: offer.deliveryFee,
+                freeDeliveryThreshold: offer.freeDeliveryThreshold,
+                deliveryRegions: offer.deliveryRegions,
+                estimatedDeliveryDays: offer.estimatedDeliveryDays,
+                deliveryInstructions: offer.deliveryInstructions,
+                availableQuantity: Math.max(0, Number(entry.quantity || 0) - Number(entry.reserved || 0)),
+              })),
+          )
+          .sort((a: any, b: any) => Number(a.price) - Number(b.price));
+        if (!variantOffers.length) return variant;
+        const best = variantOffers.find((offer: any) => offer.availableQuantity > 0) ?? variantOffers[0];
+        return {
+          ...variant,
+          price: best.price,
+          quantity: best.availableQuantity,
+          sellerListingId: best.sellerListingId,
+          sellerId: best.sellerId,
+          sellerName: best.sellerName,
+          sellerOffers: variantOffers,
+        };
+      });
+      product.quantity = product.variants.reduce(
+        (sum: number, variant: any) => sum + Math.max(0, Number(variant.quantity) || 0),
+        0,
+      );
+    } else {
+      const sorted = [...offers].sort((a, b) => a.price - b.price);
+      const best = sorted.find((offer) => offer.availableQuantity > 0) ?? sorted[0];
+      if (best) {
+        product.price = best.price;
+        product.listPrice = best.price;
+        product.quantity = best.availableQuantity;
+        product.sellerListingId = best._id;
+        product.sellerId = best.sellerId;
+        product.sellerName = best.sellerName;
+      }
+    }
+  }
+}
 
 function asString(value: unknown): string {
   return Array.isArray(value) ? String(value[0]) : String(value ?? "");
@@ -82,6 +183,7 @@ export async function listPublicProducts(
       .lean(),
     Product.countDocuments(filter),
   ]);
+  await attachSellerOffers(products as any[]);
 
   // Decorate the page with promotion summaries/prices once (batch).
   const fullDocs: any[] = await Product.find({
@@ -89,6 +191,7 @@ export async function listPublicProducts(
   })
     .select("-embedding -embeddingText -embeddingModel")
     .lean();
+  await attachSellerOffers(fullDocs);
   const promoMap = await resolveRenderPromotionsForProducts(fullDocs);
   for (const product of products as any[]) {
     const promotions = promoMap.get(String(product._id)) ?? [];
@@ -133,19 +236,20 @@ export async function getPublicProduct(
   }
 
   const plain: any = JSON.parse(JSON.stringify(product));
+  await attachSellerOffers([plain]);
   // The storefront reads `product.category` for breadcrumbs; expose the
   // populated category under both names.
   if (plain.categoryId && typeof plain.categoryId === "object") {
     plain.category = plain.categoryId;
   }
 
-  plain.renderPromotions = await resolveRenderPromotions(product).catch(
+  plain.renderPromotions = await resolveRenderPromotions(plain).catch(
     (err) => {
       console.error("[promotions] render resolution failed", err);
       return [];
     },
   );
-  plain.pricing = resolveRenderPricing(product, plain.renderPromotions);
+  plain.pricing = resolveRenderPricing(plain, plain.renderPromotions);
 
   res.json({ data: plain });
 }
@@ -190,6 +294,7 @@ export async function listRelatedProducts(
   })
     .select("-embedding -embeddingText -embeddingModel")
     .lean();
+  await attachSellerOffers(fullDocs);
   const promoMap = await resolveRenderPromotionsForProducts(fullDocs);
   for (const product of related as any[]) {
     const promotions = promoMap.get(String(product._id)) ?? [];
@@ -233,6 +338,8 @@ export async function listPublicBrandProducts(
     .select(`${LIST_FIELDS} description shortDescription`)
     .sort({ createdAt: -1 })
     .lean();
+
+  await attachSellerOffers(products as any[]);
 
   res.json({ data: JSON.parse(JSON.stringify(products)) });
 }

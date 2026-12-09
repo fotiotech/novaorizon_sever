@@ -66,7 +66,14 @@ export async function markOrderPaid(
         transaction_id: payment.transactionId,
         paymentGateway: payment.gateway,
         paymentReference: payment.transactionId,
+        "sellerFulfillments.$[store].payment.status": "paid",
+        "sellerFulfillments.$[store].payment.provider": payment.gateway,
+        "sellerFulfillments.$[store].payment.providerReference": payment.transactionId,
+        "sellerFulfillments.$[store].payment.paidAt": new Date(),
       },
+    },
+    {
+      arrayFilters: [{ "store.payment.method": { $ne: "CashOnDelivery" } }],
     },
   );
 
@@ -166,7 +173,14 @@ export async function markOrderFailed(
 ): Promise<{ ok: boolean }> {
   await Order.updateOne(
     { orderNumber, paymentStatus: { $nin: ["paid", "refunded"] } },
-    { $set: { paymentStatus: "failed", notes: reason.slice(0, 500) } },
+    {
+      $set: {
+        paymentStatus: "failed",
+        notes: reason.slice(0, 500),
+        "sellerFulfillments.$[store].payment.status": "failed",
+      },
+    },
+    { arrayFilters: [{ "store.payment.method": { $ne: "CashOnDelivery" } }] },
   );
   return { ok: true };
 }

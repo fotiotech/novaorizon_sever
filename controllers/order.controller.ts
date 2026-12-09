@@ -28,6 +28,7 @@ import "../models/Address.js";
 import "../models/PaymentMethod.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
+import { isInsideReturnWindow } from "../utils/return-window.js";
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
@@ -261,6 +262,12 @@ export async function updateOrderStatus(
   }
 
   const update: Record<string, any> = { $set: updates };
+  const paymentMethodKey = String(existing.paymentMethod ?? "").toLowerCase().replace(/[^a-z]/g, "");
+  const isStoreManagedCOD = paymentMethodKey === "cashondelivery";
+  if (paymentStatus && !isStoreManagedCOD) {
+    update.$set["sellerFulfillments.$[store].payment.status"] = paymentStatus;
+    if (paymentStatus === "paid") update.$set["sellerFulfillments.$[store].payment.paidAt"] = now;
+  }
   if (changed) {
     update.$push = {
       statusHistory: {
@@ -276,7 +283,13 @@ export async function updateOrderStatus(
   const order = await Order.findOneAndUpdate(
     { orderNumber, orderStatus: existing.orderStatus },
     update,
-    { new: true, runValidators: false },
+    {
+      new: true,
+      runValidators: false,
+      ...(paymentStatus && !isStoreManagedCOD
+        ? { arrayFilters: [{ "store.payment.method": { $ne: "CashOnDelivery" } }] }
+        : {}),
+    },
   );
   if (!order) {
     throw new AppError(
@@ -508,15 +521,28 @@ export async function requestReturn(
   if (order.paymentStatus !== "paid") {
     throw new AppError("Only paid orders can be returned or refunded.", 400);
   }
+  if (order.deliveredAt && !isInsideReturnWindow(new Date(order.deliveredAt))) {
+    throw new AppError("The 15-business-day return window for this order has closed.", 409);
+  }
 
   const now = new Date();
+  for (const group of (order as any).sellerFulfillments ?? []) {
+    if (group.status === "delivered") {
+      group.returnStatus = "requested";
+      group.returnStatusNote = reason;
+    }
+  }
   const updated = await Order.findOneAndUpdate(
     { orderNumber, orderStatus: order.orderStatus },
     {
       $set: {
         orderStatus: "return_requested",
+        returnStatus: "requested",
         returnReason: reason,
         returnRequestedAt: now,
+        ...(order.sellerFulfillments?.length
+          ? { sellerFulfillments: order.sellerFulfillments }
+          : {}),
       },
       $push: {
         statusHistory: {
@@ -548,76 +574,106 @@ export async function resolveReturnRequest(
 ): Promise<void> {
   await connection();
   const orderNumber = param(req, "orderNumber");
-  const action = req.body?.action as "approve" | "reject";
+  const action = req.body?.action as "approve" | "reject" | "verify_return";
   const options = req.body?.options ?? {};
 
   if (!orderNumber) throw new ValidationError({ orderNumber: ["required"] });
-  if (action !== "approve" && action !== "reject") {
-    throw new ValidationError({ action: ["Must be approve or reject"] });
+  if (!["approve", "reject", "verify_return"].includes(action)) {
+    throw new ValidationError({ action: ["Must be approve, reject, or verify_return"] });
   }
 
   const order = await Order.findOne({ orderNumber });
   if (!order) throw new AppError("Order not found", 404);
-
-  if (action === "approve" && order.paymentStatus === "refunded") {
-    throw new AppError("This order has already been refunded.", 409);
+  if (action === "verify_return") {
+    if (order.returnStatus !== "approved_for_return") {
+      throw new AppError("This return has not been approved or has already been verified.", 409);
+    }
+    if ((order.sellerFulfillments?.filter((group: any) => group.status !== "cancelled").length ?? 0) > 0) {
+      throw new AppError("The store must verify receipt of its own returned items.", 409);
+    }
+    const now = new Date();
+    order.returnStatus = "items_verified";
+    order.orderStatus = "returned";
+    order.returnedAt = now;
+    order.refundAmount = Number(order.total) || 0;
+    order.refundStatus = "pending";
+    order.statusHistory = order.statusHistory ?? [];
+    order.statusHistory.push({
+      status: "return_items_verified",
+      at: now,
+      by: req.user?.id ? new mongoose.Types.ObjectId(req.user.id) : null,
+      note: "Items received and verified. Refund is due.",
+    });
+    for (const item of order.products ?? []) {
+      if (item.sellerCancelled || !item.inventoryDeducted) continue;
+      await restockOrderItem(item);
+      item.inventoryDeducted = false;
+    }
+    order.markModified("products");
+    await order.save();
+    void notifyCustomerAboutOrderUpdate({
+      userId: order.userId,
+      orderNumber: order.orderNumber,
+      title: "Returned items verified",
+      message: `The returned items for order #${order.orderNumber} were received and verified. Your refund is now due.`,
+      type: "order",
+      data: { returnStatus: "items_verified", orderStatus: "returned", refundStatus: "pending", refundAmount: order.refundAmount },
+    }).catch((error) => console.error("[resolveReturnRequest] verification notification failed:", error));
+    res.json({ success: true, data: order.toObject() });
+    return;
+  }
+  if (order.orderStatus !== "return_requested") {
+    throw new AppError("This order has no pending return request.", 409);
   }
 
   if (action === "approve") {
     const refundAmount = Number(options?.refundAmount ?? order.total ?? 0);
     const now = new Date();
+    for (const group of order.sellerFulfillments ?? []) {
+      if (group.returnStatus === "requested") {
+        group.returnStatus = "approved_for_return";
+        group.returnStatusNote = "Return approved. Refund is due after the store receives and verifies the returned items.";
+      }
+    }
     const updated = await Order.findOneAndUpdate(
       { orderNumber, orderStatus: order.orderStatus },
       {
         $set: {
-          orderStatus: "returned",
-          paymentStatus: "refunded",
+          // Approval starts the physical return. It is not proof that goods
+          // have reached the store or that money has been refunded.
+          orderStatus: "return_requested",
+          returnStatus: "approved_for_return",
           refundAmount,
-          refundStatus: "completed",
-          refundedAt: now,
-          returnedAt: now,
+          refundStatus: "pending",
+          refundedAt: null,
+          returnedAt: null,
           returnReason:
             options?.reason || order.returnReason || "Approved by admin",
+          ...(order.sellerFulfillments?.length ? { sellerFulfillments: order.sellerFulfillments } : {}),
         },
         $push: {
           statusHistory: {
-            status: "returned",
+            status: "return_approved",
             at: now,
             by: req.user?.id ? new mongoose.Types.ObjectId(req.user.id) : null,
-            note: options?.reason || "Return approved",
+            note: options?.reason || "Return approved; refund waits for the store to receive and verify the items.",
           },
         },
       },
       { new: true },
     );
 
-    await new Transaction({
-      orderId: order._id,
-      userId: order.userId,
-      amount: refundAmount,
-      type: "refund",
-      description: `Refund approved for order #${order.orderNumber}`,
-      status: "completed",
-      paymentMethod: order.paymentMethod,
-      date: new Date(),
-    }).save();
-
-    for (const item of order.products || []) {
-      await restockOrderItem(item).catch((err) =>
-        console.error("[resolveReturnRequest] restock failed:", err),
-      );
-    }
-
     void notifyCustomerAboutOrderUpdate({
       userId: order.userId,
       orderNumber: order.orderNumber,
       title: "Return approved",
-      message: `Your return for order #${order.orderNumber} was approved. Refund: ${refundAmount}.`,
+      message: `Your return for order #${order.orderNumber} was approved. The refund will be arranged after the store receives and verifies the returned items.`,
       type: "order",
       data: {
-        returnStatus: "approved",
-        orderStatus: "returned",
-        paymentStatus: "refunded",
+        returnStatus: "approved_for_return",
+        orderStatus: "return_requested",
+        paymentStatus: order.paymentStatus,
+        refundStatus: "pending",
         refundAmount,
       },
     }).catch((err) => {
@@ -629,13 +685,23 @@ export async function resolveReturnRequest(
   }
 
   const now = new Date();
+  for (const group of order.sellerFulfillments ?? []) {
+    if (group.returnStatus === "requested") {
+      group.returnStatus = "rejected";
+      group.returnStatusNote = String(options?.reason ?? "Return request rejected by admin").slice(0, 1000);
+    }
+  }
   const updated = await Order.findOneAndUpdate(
     { orderNumber, orderStatus: order.orderStatus },
     {
       $set: {
         orderStatus: "delivered",
+        returnStatus: "rejected",
         returnReason:
           options?.reason || order.returnReason || "Return rejected by admin",
+        ...(order.sellerFulfillments?.length
+          ? { sellerFulfillments: order.sellerFulfillments }
+          : {}),
       },
       $push: {
         statusHistory: {
@@ -655,7 +721,7 @@ export async function resolveReturnRequest(
     title: "Return request declined",
     message: `Your return request for order #${order.orderNumber} was declined.`,
     type: "order",
-    data: { returnStatus: "declined", orderStatus: "delivered" },
+    data: { returnStatus: "rejected", orderStatus: "delivered" },
   }).catch((err) => {
     console.error("[resolveReturnRequest] rejection notification failed:", err);
   });

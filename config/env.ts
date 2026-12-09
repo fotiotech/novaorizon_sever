@@ -50,6 +50,14 @@ function buildEnv() {
     frontendUrl: firstUrl(required("FRONTEND_URL", "http://localhost:3002")),
   /** Back-office origin, used for staff auth emails. */
   adminUrl: firstUrl(read("ADMIN_URL", "http://localhost:3001")),
+    /** Monetbil payout support is opt-in; enabling it can initiate real mobile-money transfers. */
+    monetbilServiceKey: read("MONETBIL_SERVICE_KEY"),
+    monetbilSecret: read("MONETBIL_SECRET"),
+    monetbilDisbursementsEnabled: read("MONETBIL_DISBURSEMENTS_ENABLED") === "true",
+    monetbilPayoutServiceKey: read("MONETBIL_PAYOUT_SERVICE_KEY") || read("MONETBIL_SERVICE_KEY"),
+    monetbilPayoutServiceSecret: read("MONETBIL_PAYOUT_SERVICE_SECRET") || read("MONETBIL_SECRET"),
+    monetbilPayoutNotificationUrl: read("MONETBIL_PAYOUT_NOTIFICATION_URL"),
+    monetbilPayoutNotifyToken: read("MONETBIL_PAYOUT_NOTIFY_TOKEN"),
     /** Shared secret for the storefront's on-demand revalidation endpoint. */
     revalidateSecret: read("REVALIDATE_SECRET"),
 

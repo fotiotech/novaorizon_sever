@@ -10,6 +10,12 @@ export interface AuthUser {
   image?: string | null;
 }
 
+export interface SellerContext {
+  id: string;
+  ownerUserId: string;
+  status: "pending" | "approved" | "rejected" | "suspended";
+}
+
 /**
  * Narrowed Request used after requireUser / requireAdmin has run.
  * Prefer reading `req.user` directly — the global augmentation below
@@ -33,6 +39,7 @@ declare global {
   namespace Express {
     interface Request {
       user?: AuthUser;
+      seller?: SellerContext;
     }
   }
 }

@@ -14,6 +14,7 @@ interface AttributeFlags {
   isHighlight: boolean;
   isVariant: boolean;
   isVariantAttribute: boolean;
+  isOffer: boolean;
 }
 
 function toFlags(
@@ -24,6 +25,7 @@ function toFlags(
     isHighlight: input?.isHighlight === true,
     isVariant: input?.isVariant === true,
     isVariantAttribute: input?.isVariantAttribute === true,
+    isOffer: input?.isOffer === true,
   };
 }
 
@@ -38,6 +40,7 @@ export function mapInputMappings(
         isHighlight?: boolean;
         isVariant?: boolean;
         isVariantAttribute?: boolean;
+        isOffer?: boolean;
       }[];
     }[];
   }[],
@@ -140,6 +143,7 @@ export function normalizeMappings(mappings: any[]): any[] {
                 isHighlight: a?.isHighlight === true,
                 isVariant: a?.isVariant === true,
                 isVariantAttribute: a?.isVariantAttribute === true,
+                isOffer: a?.isOffer === true,
               }))
             : [],
         }))
@@ -198,6 +202,7 @@ export function mergeMappingsWithPrecedence(layers: any[][]): any[] {
           isHighlight: flags.isHighlight,
           isVariant: flags.isVariant,
           isVariantAttribute: flags.isVariantAttribute,
+          isOffer: flags.isOffer,
         }),
       ),
     })),
@@ -334,6 +339,7 @@ export interface MappedAttribute {
   isHighlight: boolean;
   isVariant: boolean;
   isVariantAttribute: boolean;
+  isOffer: boolean;
   unitFamily: AttributeUnitFamily | null;
   sortOrder: number;
 }
@@ -486,6 +492,7 @@ export async function buildAttributeSetsFromMappings(
           isHighlight: flags.isHighlight,
           isVariant: flags.isVariant,
           isVariantAttribute: flags.isVariantAttribute,
+          isOffer: flags.isOffer,
           unitFamily: uf
             ? { id: uf._id.toString(), name: uf.name, baseUnit: uf.baseUnit }
             : null,

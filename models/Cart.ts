@@ -2,10 +2,11 @@ import mongoose, { Schema, Types, Model, HydratedDocument } from "mongoose";
 
 export interface ICartItem {
   productId: Types.ObjectId;
+  sellerListingId?: Types.ObjectId | null;
   variant?: string;
   quantity: number;
   name: string;
-  image: string;
+  image?: string | null;
   price: number;
   taxRate?: number;
   discount?: number;
@@ -33,10 +34,11 @@ export type CartDoc = HydratedDocument<ICart>;
 const CartItemSchema = new Schema(
   {
     productId: { type: Schema.Types.ObjectId, ref: "Product", required: true },
+    sellerListingId: { type: Schema.Types.ObjectId, ref: "SellerListing", default: null },
     variant: { type: String, default: null },
     quantity: { type: Number, required: true, min: 1 },
     name: { type: String, required: true },
-    image: { type: String, required: true },
+    image: { type: String, default: null },
     price: { type: Number, required: true },
     taxRate: { type: Number, default: 0 },
     discount: { type: Number, default: 0 },

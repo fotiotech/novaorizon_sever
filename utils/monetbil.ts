@@ -48,6 +48,109 @@ export async function createMonetbilLink(input: {
 
   return String(response.data.payment_url);
 }
+
+export interface MonetbilDisbursementResult {
+  status: "processing" | "paid" | "failed";
+  transactionId: string | null;
+  operatorTransactionId: string | null;
+  processingNumber: string;
+  message: string;
+}
+
+export function isMonetbilDisbursementConfigured(): boolean {
+  return Boolean(
+    env.monetbilDisbursementsEnabled &&
+      env.monetbilPayoutServiceKey &&
+      env.monetbilPayoutServiceSecret,
+  );
+}
+
+/**
+ * Sends one store's already-collected online order allocation to its saved
+ * mobile-money destination. The caller records the payout attempt first and
+ * must treat network timeouts as unknown, never as a safe automatic retry.
+ */
+export async function requestMonetbilDisbursement(input: {
+  processingNumber: string;
+  phone: string;
+  operator: string;
+  amount: number;
+}): Promise<MonetbilDisbursementResult> {
+  if (!isMonetbilDisbursementConfigured()) {
+    throw new AppError("Monetbil store payouts are not enabled or configured.", 503);
+  }
+
+  const body: Record<string, unknown> = {
+    service_key: env.monetbilPayoutServiceKey,
+    service_secret: env.monetbilPayoutServiceSecret,
+    processing_number: input.processingNumber,
+    phonenumber: input.phone,
+    amount: Math.round(input.amount),
+    operator: input.operator,
+  };
+  if (env.monetbilPayoutNotificationUrl && env.monetbilPayoutNotifyToken) {
+    const callback = new URL(env.monetbilPayoutNotificationUrl);
+    if (callback.protocol !== "https:") {
+      throw new AppError("Monetbil payout notification URL must use HTTPS.", 500);
+    }
+    callback.searchParams.set("token", env.monetbilPayoutNotifyToken);
+    body.payout_notification_url = callback.toString();
+  }
+
+  const response = await axios.post(
+    "https://api.monetbil.com/payment/v1/payouts/withdrawal",
+    body,
+    { timeout: 30_000 },
+  );
+  const result = response.data ?? {};
+  const message = String(result.message ?? "Monetbil returned no payout message.").slice(0, 500);
+  const success = result.success === true || result.success === 1 || result.success === "true";
+  const queued = /queued|notification/i.test(message);
+
+  return {
+    status: !success ? "failed" : queued ? "processing" : "paid",
+    transactionId: result.transaction == null ? null : String(result.transaction),
+    operatorTransactionId:
+      result.operator_transaction_id == null
+        ? null
+        : String(result.operator_transaction_id),
+    processingNumber: String(result.processing_number ?? input.processingNumber),
+    message,
+  };
+}
+
+export function normalizeMonetbilPayoutCallback(input: Record<string, unknown>): {
+  processingNumber: string;
+  status: "processing" | "paid" | "failed" | null;
+  transactionId: string | null;
+  operatorTransactionId: string | null;
+  message: string;
+} | null {
+  const processingNumber = String(input.processing_number ?? input.processingNumber ?? "").trim();
+  if (!processingNumber) return null;
+  const message = String(input.message ?? "").slice(0, 500);
+  const success = input.success === true || input.success === 1 || input.success === "true";
+  const explicitStatus = String(input.status ?? "").toLowerCase();
+  const queued = /queued|processing|pending/i.test(`${explicitStatus} ${message}`);
+  const failed = input.success === false || input.success === 0 || input.success === "false" ||
+    /failed|error|rejected/i.test(`${explicitStatus} ${message}`);
+  const explicitSuccess = ["1", "success", "completed", "complete", "paid"].includes(explicitStatus);
+  const status = queued ? "processing" : failed ? "failed" : success || explicitSuccess ? "paid" : null;
+  if (!status) return null;
+  return {
+    processingNumber,
+    status,
+    transactionId:
+      input.transaction == null && input.transaction_id == null
+        ? null
+        : String(input.transaction ?? input.transaction_id),
+    operatorTransactionId:
+      input.operator_transaction_id == null
+        ? null
+        : String(input.operator_transaction_id),
+    message,
+  };
+}
 export interface MonetbilTransaction {
   status: number;
   amount?: number;

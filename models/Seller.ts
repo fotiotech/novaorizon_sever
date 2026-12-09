@@ -1,0 +1,131 @@
+import mongoose, { Schema, Types, Model, HydratedDocument } from "mongoose";
+
+export type SellerStatus = "pending" | "approved" | "rejected" | "suspended";
+
+export interface ISellerStatusEvent {
+  status: "approved" | "suspended";
+  changedBy?: Types.ObjectId | null;
+  at: Date;
+  note: string;
+}
+
+export type SellerPayoutOperator =
+  | "CM_MTNMOBILEMONEY"
+  | "CM_ORANGEMONEY"
+  | "CM_EUMM";
+
+export interface ISellerPayoutDetails {
+  beneficiaryName: string;
+  phone: string;
+  operator: SellerPayoutOperator;
+  updatedAt?: Date;
+}
+
+export interface ISeller {
+  ownerUserId: Types.ObjectId;
+  businessName: string;
+  legalName: string;
+  slug: string;
+  email: string;
+  phone: string;
+  payoutDetails?: ISellerPayoutDetails | null;
+  website?: string | null;
+  registrationNumber?: string | null;
+  pickupAddress: {
+    street: string;
+    city: string;
+    region: string;
+    country: string;
+  };
+  deliveryFee: number;
+  freeDeliveryThreshold?: number | null;
+  deliveryRegions: string[];
+  estimatedDeliveryDays: number;
+  deliveryInstructions?: string | null;
+  status: SellerStatus;
+  statusNote?: string | null;
+  statusHistory: ISellerStatusEvent[];
+  commissionRateBps: number;
+  reviewedBy?: Types.ObjectId | null;
+  reviewedAt?: Date | null;
+  submittedAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type SellerModel = Model<ISeller>;
+export type SellerDoc = HydratedDocument<ISeller>;
+
+const SellerSchema = new Schema<ISeller, SellerModel>(
+  {
+    ownerUserId: {
+      type: Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      unique: true,
+      index: true,
+    },
+    businessName: { type: String, required: true, trim: true, maxlength: 120 },
+    legalName: { type: String, required: true, trim: true, maxlength: 160 },
+    slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    email: { type: String, required: true, lowercase: true, trim: true },
+    phone: { type: String, required: true, trim: true, maxlength: 40 },
+    payoutDetails: {
+      beneficiaryName: { type: String, trim: true, maxlength: 160 },
+      phone: { type: String, trim: true, maxlength: 20 },
+      operator: {
+        type: String,
+        enum: ["CM_MTNMOBILEMONEY", "CM_ORANGEMONEY", "CM_EUMM"],
+      },
+      updatedAt: { type: Date, default: null },
+    },
+    website: { type: String, default: null, trim: true, maxlength: 300 },
+    registrationNumber: { type: String, default: null, trim: true, maxlength: 100 },
+    pickupAddress: {
+      street: { type: String, required: true, trim: true, maxlength: 240 },
+      city: { type: String, required: true, trim: true, maxlength: 100 },
+      region: { type: String, required: true, trim: true, maxlength: 100 },
+      country: { type: String, required: true, trim: true, uppercase: true, maxlength: 2 },
+    },
+    deliveryFee: { type: Number, required: true, min: 0, default: 0 },
+    freeDeliveryThreshold: { type: Number, default: null, min: 0 },
+    deliveryRegions: { type: [String], default: [] },
+    estimatedDeliveryDays: { type: Number, default: 3, min: 1, max: 90 },
+    deliveryInstructions: { type: String, default: null, trim: true, maxlength: 1000 },
+    status: {
+      type: String,
+      enum: ["pending", "approved", "rejected", "suspended"],
+      // Store setup is validated before the seller record is created, so new
+      // stores are active immediately. `pending` remains for legacy records.
+      default: "approved",
+      index: true,
+    },
+    statusNote: { type: String, default: null, trim: true, maxlength: 1000 },
+    statusHistory: {
+      type: [
+        new Schema<ISellerStatusEvent>(
+          {
+            status: { type: String, enum: ["approved", "suspended"], required: true },
+            changedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+            at: { type: Date, required: true, default: Date.now },
+            note: { type: String, required: true, trim: true, maxlength: 1000 },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    // Basis points keep commission arithmetic exact. Admin can configure this later.
+    commissionRateBps: { type: Number, default: 0, min: 0, max: 10000 },
+    reviewedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    reviewedAt: { type: Date, default: null },
+    submittedAt: { type: Date, default: Date.now },
+  },
+  { timestamps: true },
+);
+
+const Seller: SellerModel =
+  (mongoose.models.Seller as SellerModel | undefined) ??
+  (mongoose.model("Seller", SellerSchema) as unknown as SellerModel);
+
+export default Seller;

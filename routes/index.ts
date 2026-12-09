@@ -52,6 +52,7 @@ import { cronRouter } from "./cron.routes.js";
 import { checkoutRouter } from "./checkout.routes.js";
 import { financeRouter } from "./finance.routes.js";
 import { customerRouter, reviewRouter } from "./customer.routes.js";
+import { sellerRouter } from "./seller.routes.js";
 
 export const apiRouter = Router();
 
@@ -64,6 +65,7 @@ apiRouter.use("/checkout", checkoutRouter);
 apiRouter.use("/customers", customerRouter);
 apiRouter.use("/finance", financeRouter);
 apiRouter.use("/reviews", reviewRouter);
+apiRouter.use("/sellers", sellerRouter);
 apiRouter.use("/addresses", addressRouter);
 apiRouter.use("/attributes", attributeRouter);
 apiRouter.use("/attribute-groups", attributeGroupRouter);

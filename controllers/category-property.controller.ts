@@ -19,6 +19,7 @@ interface FlagInput {
   isHighlight?: boolean;
   isVariant?: boolean;
   isVariantAttribute?: boolean;
+  isOffer?: boolean;
 }
 
 function toFlags(input: FlagInput) {
@@ -27,6 +28,7 @@ function toFlags(input: FlagInput) {
     isHighlight: input?.isHighlight === true,
     isVariant: input?.isVariant === true,
     isVariantAttribute: input?.isVariantAttribute === true,
+    isOffer: input?.isOffer === true,
   };
 }
 

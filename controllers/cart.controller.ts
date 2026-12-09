@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import Product from "../models/Product.js";
 import Cart from "../models/Cart.js";
 import Order from "../models/Order.js";
+import SellerListing from "../models/SellerListing.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
 import type { CartSessionRequest } from "../middleware/cart-session.middleware.js";
@@ -29,7 +30,49 @@ function availableFor(product: any, variantRef?: string | null): number {
       );
     }
   }
-  return Math.max(0, Number(product?.quantity) || 0);
+  return Math.max(0, (Number(product?.quantity) || 0) - (Number(product?.reserved) || 0));
+}
+
+async function getSellerOffers(product: any, variantRef?: string | null) {
+  const listings: any[] = await SellerListing.find({
+    productId: product._id,
+    isActive: true,
+  })
+    .populate({
+      path: "sellerId",
+      select: "status",
+      match: { status: "approved" },
+    })
+    .lean();
+
+  const productVariant = variantRef ? findCartVariant(product, String(variantRef)) : null;
+  const variantId = productVariant
+    ? String(productVariant.variantId ?? productVariant._id ?? productVariant.sku ?? variantRef)
+    : null;
+  return listings
+    .filter((listing) => {
+      if (!listing.sellerId) return false;
+      if (product.hasVariants && !variantId) return false;
+      if (product.hasVariants && !(listing.variants ?? []).some((entry: any) =>
+        String(entry.variantId) === variantId && entry.isActive !== false,
+      )) return false;
+      return product.hasVariants || (listing.variants ?? []).length === 0;
+    })
+    .map((listing) => {
+      const variant = variantId
+        ? (listing.variants ?? []).find((entry: any) => String(entry.variantId) === variantId && entry.isActive !== false)
+        : null;
+      return {
+        listing,
+        variant,
+        price: Number(variant?.price ?? listing.price) || 0,
+        available: Math.max(0,
+          Number(variant?.quantity ?? listing.quantity) -
+          Number(variant?.reserved ?? listing.reserved ?? 0),
+        ),
+      };
+    })
+    .sort((a, b) => a.price - b.price);
 }
 
 function getIdentifier(req: Request): { userId?: string; sessionId?: string } {
@@ -63,6 +106,11 @@ async function recalculateCart(cart: any) {
 
 async function populateAndLean(cart: any) {
   await cart.populate("items.productId", "name images slug price variants variantThemes");
+  await cart.populate({
+    path: "items.sellerListingId",
+    select: "sellerId",
+    populate: { path: "sellerId", select: "businessName" },
+  });
   return cart.toObject();
 }
 
@@ -153,6 +201,12 @@ function serializeCart(cart: any) {
           ? item.productId
           : null;
       const details = variantDetails(product, String(item.variant ?? ""));
+      const listing = item.sellerListingId && typeof item.sellerListingId === "object" && item.sellerListingId._id
+        ? item.sellerListingId
+        : null;
+      const store = listing?.sellerId && typeof listing.sellerId === "object"
+        ? listing.sellerId
+        : null;
       const images = Array.isArray(details.variant?.images)
         ? details.variant.images.filter(Boolean)
         : [];
@@ -161,11 +215,11 @@ function serializeCart(cart: any) {
         _id: item._id?.toString?.() ?? item._id,
         name: product?.name || item.name || "",
         image: images[0] || product?.images?.[0] || item.image || null,
-        price:
-          Number(details.variant?.price) ||
-          Number(product?.price) ||
-          Number(item.price) ||
-          0,
+        price: item.sellerListingId
+          ? Number(item.price) || 0
+          : Number(details.variant?.price) || Number(product?.price) || Number(item.price) || 0,
+        sellerListingId: listing?._id?.toString?.() ?? item.sellerListingId?.toString?.() ?? item.sellerListingId ?? null,
+        storeName: store?.businessName ?? null,
         productId:
           product?._id?.toString?.() || item.productId?.toString?.(),
         variantLabel: details.label,
@@ -185,6 +239,11 @@ export async function getCart(req: Request, res: Response): Promise<void> {
 
   let cart: any = await Cart.findOne(query)
     .populate("items.productId", "name images slug price variants variantThemes")
+    .populate({
+      path: "items.sellerListingId",
+      select: "sellerId",
+      populate: { path: "sellerId", select: "businessName" },
+    })
     .lean();
 
   if (!cart) {
@@ -211,6 +270,12 @@ export async function addToCart(req: Request, res: Response): Promise<void> {
   const { userId, sessionId } = getIdentifier(req);
 
   const { productId, variant, quantity } = req.body ?? {};
+  const requestedListingId = req.body?.sellerListingId == null
+    ? null
+    : String(req.body.sellerListingId);
+  if (requestedListingId && !mongoose.Types.ObjectId.isValid(requestedListingId)) {
+    throw new ValidationError({ sellerListingId: ["Invalid store offer."] });
+  }
   if (
     !productId ||
     typeof productId !== "string" ||
@@ -219,16 +284,17 @@ export async function addToCart(req: Request, res: Response): Promise<void> {
     throw new ValidationError({ productId: ["Invalid product ID"] });
   }
   const qty = Number(quantity);
-  if (!Number.isFinite(qty) || qty <= 0) {
-    throw new ValidationError({ quantity: ["Quantity must be > 0"] });
+  if (!Number.isInteger(qty) || qty <= 0 || qty > 99) {
+    throw new ValidationError({ quantity: ["Quantity must be a whole number between 1 and 99."] });
   }
 
   const product: any = await Product.findById(productId)
-    .select("price name images quantity lowStockThreshold variants")
+    .select("price name images quantity reserved lowStockThreshold hasVariants variants")
     .lean();
   if (!product) throw new AppError("Product not found", 404);
-
-  const availableQty = availableFor(product, variant);
+  const variantInfo = variant ? variantDetails(product, String(variant)) : null;
+  if (variant && !variantInfo?.variant) throw new AppError("This product variant is unavailable.", 409);
+  if (product.hasVariants && !variant) throw new AppError("Choose a product variant first.", 400);
 
   let cart: any = await Cart.findOne(userId ? { userId } : { sessionId });
   if (!cart) {
@@ -239,13 +305,42 @@ export async function addToCart(req: Request, res: Response): Promise<void> {
     });
   }
 
-  const currentQtyInCart = cart.items.reduce((sum: number, item: any) => {
-    if (item.productId.toString() !== productId) return sum;
-    if ((item.variant || null) !== (variant || null)) return sum;
-    return sum + Number(item.quantity || 0);
-  }, 0);
+  const existingIdx = cart.items.findIndex(
+    (item: any) => item.productId.toString() === productId &&
+      (item.variant || null) === (variant || null) &&
+      (requestedListingId
+        ? String(item.sellerListingId ?? "") === requestedListingId
+        : true),
+  );
+  const currentQtyInCart = existingIdx >= 0 ? Number(cart.items[existingIdx].quantity) || 0 : 0;
+  const requestedTotal = currentQtyInCart + qty;
+  if (requestedTotal > 99) {
+    throw new ValidationError({ quantity: ["A cart line cannot exceed 99 units."] });
+  }
+  const sellerOffers = await getSellerOffers(product, variant);
+  const requestedOffer = requestedListingId
+    ? sellerOffers.find((offer) => String(offer.listing._id) === requestedListingId)
+    : null;
+  if (requestedListingId && !requestedOffer) {
+    throw new AppError("This store offer is no longer available for the selected product option.", 409);
+  }
+  const sellerOffer = requestedListingId
+    ? (requestedOffer!.available >= requestedTotal ? requestedOffer : undefined)
+    : sellerOffers.find((offer) => offer.available >= requestedTotal);
+  if (sellerOffers.length > 0 && !sellerOffer) {
+    if (requestedListingId) {
+      throw new AppError("This store does not have enough stock for the requested quantity.", 409);
+    }
+    const available = Math.max(...sellerOffers.map((offer) => offer.available));
+    const remaining = Math.max(0, available - currentQtyInCart);
+    throw new AppError(
+      remaining > 0 ? `Only ${remaining} unit${remaining > 1 ? "s" : ""} available from sellers.` : "Insufficient seller stock available.",
+      409,
+    );
+  }
+  const availableQty = sellerOffer?.available ?? availableFor(product, variant);
 
-  if (availableQty < currentQtyInCart + qty) {
+  if (availableQty < requestedTotal) {
     const remaining = Math.max(0, availableQty - currentQtyInCart);
     throw new AppError(
       remaining > 0
@@ -255,14 +350,10 @@ export async function addToCart(req: Request, res: Response): Promise<void> {
     );
   }
 
-  const existingIdx = cart.items.findIndex(
-    (item: any) =>
-      item.productId.toString() === productId &&
-      (item.variant || null) === (variant || null),
-  );
-
   if (existingIdx > -1) {
     cart.items[existingIdx].quantity += qty;
+    cart.items[existingIdx].price = sellerOffer?.price ?? (Number(variantInfo?.variant?.price) || Number(product.price) || 0);
+    cart.items[existingIdx].sellerListingId = sellerOffer?.listing._id ?? null;
   } else {
     cart.items.push({
       productId: new mongoose.Types.ObjectId(productId),
@@ -270,7 +361,8 @@ export async function addToCart(req: Request, res: Response): Promise<void> {
       image: product.images?.[0] || null,
       name: product.name,
       quantity: qty,
-      price: product.price,
+      price: sellerOffer?.price ?? (Number(variantInfo?.variant?.price) || Number(product.price) || 0),
+      sellerListingId: sellerOffer?.listing._id ?? null,
       taxRate: 0,
       discount: 0,
     });
@@ -297,6 +389,12 @@ export async function updateCartItem(
   if (!Number.isFinite(quantity)) {
     throw new ValidationError({ quantity: ["Quantity must be a number"] });
   }
+  if (quantity > 0 && !Number.isInteger(quantity)) {
+    throw new ValidationError({ quantity: ["Quantity must be a whole number"] });
+  }
+  if (quantity > 99) {
+    throw new ValidationError({ quantity: ["A cart line cannot exceed 99 units."] });
+  }
 
   const cart = await Cart.findOne(userId ? { userId } : { sessionId });
   if (!cart) throw new AppError("Cart not found", 404);
@@ -311,9 +409,17 @@ export async function updateCartItem(
   } else {
     const item = cart.items[idx];
     const product: any = await Product.findById(item.productId)
-      .select("quantity variants")
+      .select("quantity reserved hasVariants variants")
       .lean();
-    const availableQty = availableFor(product, item.variant);
+    if (!product) throw new AppError("Product not found.", 404);
+    let availableQty = availableFor(product, item.variant);
+    if (item.sellerListingId) {
+      const sellerOffers = await getSellerOffers(product, item.variant);
+      const sellerOffer = sellerOffers.find((offer) => String(offer.listing._id) === String(item.sellerListingId));
+      if (!sellerOffer) throw new AppError("This seller offer is no longer available.", 409);
+      availableQty = sellerOffer.available;
+      item.price = sellerOffer.price;
+    }
     if (quantity > availableQty) {
       throw new AppError(
         `Only ${availableQty} unit${availableQty > 1 ? "s" : ""} available in stock.`,
@@ -430,7 +536,8 @@ export async function mergeGuestSessionData(
       const existing = targetCart.items.find(
         (cartItem: any) =>
           cartItem.productId.toString() === item.productId.toString() &&
-          (cartItem.variant || null) === (item.variant || null),
+          (cartItem.variant || null) === (item.variant || null) &&
+          String(cartItem.sellerListingId ?? "") === String(item.sellerListingId ?? ""),
       );
 
       if (existing) {
@@ -439,6 +546,7 @@ export async function mergeGuestSessionData(
       } else {
         targetCart.items.push({
           productId: item.productId,
+          sellerListingId: item.sellerListingId ?? null,
           variant: item.variant,
           quantity: item.quantity,
           name: item.name,
