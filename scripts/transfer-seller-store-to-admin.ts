@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import { connection } from "../config/db.js";
-import Seller from "../models/Seller.js";
+import Store from "../models/Store.js";
 import User from "../models/User.js";
 
 const [storeId, expectedCurrentOwnerId, targetAdminId, ...options] = process.argv.slice(2);
@@ -19,7 +19,7 @@ for (const [label, value] of [
 try {
   await connection();
   const [store, targetAdmin] = await Promise.all([
-    Seller.findById(storeId),
+    Store.findById(storeId),
     User.findById(targetAdminId).select("_id role"),
   ]);
   if (!store) throw new Error("Store not found; ownership was not changed.");
@@ -45,7 +45,7 @@ try {
     });
     store.ownerUserId = targetAdmin._id;
     await store.save();
-    const verified = await Seller.findById(storeId).select("ownerUserId status").lean();
+    const verified = await Store.findById(storeId).select("ownerUserId status").lean();
     if (!verified || String(verified.ownerUserId) !== targetAdminId) {
       throw new Error("Post-transfer verification failed.");
     }

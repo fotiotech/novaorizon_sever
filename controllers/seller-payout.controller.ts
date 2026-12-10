@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import mongoose from "mongoose";
 import type { Request, Response } from "express";
-import Seller, { type SellerPayoutOperator } from "../models/Seller.js";
+import Store, { type StorePayoutOperator } from "../models/Store.js";
 import SellerPayout from "../models/SellerPayout.js";
 import SellerPayoutBatch from "../models/SellerPayoutBatch.js";
 import Order from "../models/Order.js";
@@ -15,7 +15,7 @@ import {
 } from "../utils/monetbil.js";
 import { batchScheduleDescription, updateBatchStatus } from "../utils/seller-payout-batches.js";
 
-const payoutOperators = new Set<SellerPayoutOperator>([
+const payoutOperators = new Set<StorePayoutOperator>([
   "CM_MTNMOBILEMONEY",
   "CM_ORANGEMONEY",
   "CM_EUMM",
@@ -62,7 +62,7 @@ async function updatePayoutFulfillment(
 
 export async function getMySellerPayoutDetails(req: Request, res: Response): Promise<void> {
   await connection();
-  const seller: any = await Seller.findById(req.seller!.id)
+  const seller: any = await Store.findById(req.seller!.id)
     .select("businessName legalName payoutDetails")
     .lean();
   if (!seller) throw new AppError("Store not found.", 404);
@@ -81,7 +81,7 @@ export async function updateMySellerPayoutDetails(req: Request, res: Response): 
   await connection();
   const beneficiaryName = String(req.body?.beneficiaryName ?? "").trim().slice(0, 160);
   const phone = normalizedPhone(req.body?.phone);
-  const operator = String(req.body?.operator ?? "") as SellerPayoutOperator;
+  const operator = String(req.body?.operator ?? "") as StorePayoutOperator;
   const errors: Record<string, string[] | undefined> = {
     beneficiaryName: beneficiaryName ? undefined : ["Account holder name is required."],
     phone: phone ? undefined : ["Enter a Cameroon Mobile Money number, with or without the +237 prefix."],
@@ -89,7 +89,7 @@ export async function updateMySellerPayoutDetails(req: Request, res: Response): 
   };
   if (Object.values(errors).some(Boolean)) throw new ValidationError(errors);
 
-  const seller: any = await Seller.findById(req.seller!.id);
+  const seller: any = await Store.findById(req.seller!.id);
   if (!seller) throw new AppError("Store not found.", 404);
   seller.payoutDetails = {
     beneficiaryName,
@@ -133,7 +133,7 @@ export async function initiateSellerPayout(req: Request, res: Response): Promise
   const sellerId = String(req.params.sellerId ?? "");
   const orderNumber = String(req.params.orderNumber ?? "");
   if (!mongoose.Types.ObjectId.isValid(sellerId)) throw new AppError("Store not found.", 404);
-  const seller: any = await Seller.findById(sellerId).select("businessName payoutDetails");
+  const seller: any = await Store.findById(sellerId).select("businessName payoutDetails");
   if (!seller) throw new AppError("Store not found.", 404);
   const details = seller.payoutDetails;
   if (!details?.beneficiaryName || !details?.phone || !payoutOperators.has(details.operator)) {

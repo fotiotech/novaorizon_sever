@@ -1,5 +1,5 @@
 import mongoose, { Schema, type HydratedDocument, type Model, type Types } from "mongoose";
-import type { SellerPayoutOperator } from "./Seller.js";
+import type { StorePayoutOperator } from "./Store.js";
 
 export type SellerPayoutStatus = "initiating" | "processing" | "paid" | "failed" | "unknown";
 
@@ -17,7 +17,7 @@ export interface ISellerPayout {
   destination: {
     beneficiaryName: string;
     phone: string;
-    operator: SellerPayoutOperator;
+    operator: StorePayoutOperator;
   };
   providerTransactionId?: string | null;
   operatorTransactionId?: string | null;
@@ -37,7 +37,7 @@ export type SellerPayoutModel = Model<ISellerPayout>;
 
 const SellerPayoutSchema = new Schema<ISellerPayout, SellerPayoutModel>(
   {
-    sellerId: { type: Schema.Types.ObjectId, ref: "Seller", required: true, index: true },
+    sellerId: { type: Schema.Types.ObjectId, ref: "Store", required: true, index: true },
     orderId: { type: Schema.Types.ObjectId, ref: "Order", required: true, index: true },
     orderNumber: { type: String, required: true, index: true },
     fulfillmentId: { type: Schema.Types.ObjectId, required: true },

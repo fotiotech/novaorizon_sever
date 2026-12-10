@@ -191,7 +191,7 @@ const OrderProductSchema = new Schema(
     price: { type: Number, required: true },
     variantId: { type: String, default: null },
     variantLabel: { type: String, default: null },
-    sellerId: { type: Schema.Types.ObjectId, ref: "Seller", default: null },
+    sellerId: { type: Schema.Types.ObjectId, ref: "Store", default: null },
     sellerName: { type: String, default: null },
     listingId: { type: Schema.Types.ObjectId, ref: "SellerListing", default: null },
     listingVariantId: { type: String, default: null },
@@ -205,7 +205,7 @@ const OrderProductSchema = new Schema(
 
 const SellerFulfillmentGroupSchema = new Schema<ISellerFulfillmentGroup>(
   {
-    sellerId: { type: Schema.Types.ObjectId, ref: "Seller", required: true },
+    sellerId: { type: Schema.Types.ObjectId, ref: "Store", required: true },
     sellerName: { type: String, required: true },
     itemIndexes: { type: [Number], default: [] },
     status: {

@@ -43,7 +43,7 @@ const VariantListingSchema = new Schema<ISellerVariantListing>(
 
 const SellerListingSchema = new Schema<ISellerListing, SellerListingModel>(
   {
-    sellerId: { type: Schema.Types.ObjectId, ref: "Seller", required: true, index: true },
+    sellerId: { type: Schema.Types.ObjectId, ref: "Store", required: true, index: true },
     productId: { type: Schema.Types.ObjectId, ref: "Product", required: true, index: true },
     sellerSku: { type: String, default: null, trim: true, maxlength: 100 },
     price: { type: Number, required: true, min: 0 },

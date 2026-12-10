@@ -21,7 +21,7 @@ export type ProductEditRequestModel = Model<IProductEditRequest>;
 
 const ProductEditRequestSchema = new Schema<IProductEditRequest>(
   {
-    sellerId: { type: Schema.Types.ObjectId, ref: "Seller", required: true, index: true },
+    sellerId: { type: Schema.Types.ObjectId, ref: "Store", required: true, index: true },
     productId: { type: Schema.Types.ObjectId, ref: "Product", required: true, index: true },
     changes: { type: Schema.Types.Mixed, required: true, default: {} },
     status: {

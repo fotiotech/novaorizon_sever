@@ -43,7 +43,7 @@ async function attachSellerOffers(products: any[]): Promise<void> {
   })
     .populate({
       path: "sellerId",
-      select: "businessName slug status deliveryFee freeDeliveryThreshold deliveryRegions estimatedDeliveryDays deliveryInstructions",
+      select: "businessName slug status deliveryFee freeDeliveryThreshold deliveryRegions estimatedDeliveryDays deliveryInstructions ratingAverage ratingCount followerCount",
       match: { status: "approved" },
     })
     .lean();
@@ -65,6 +65,9 @@ async function attachSellerOffers(products: any[]): Promise<void> {
       sellerId: String(listing.sellerId._id),
       sellerName: listing.sellerId.businessName,
       sellerSlug: listing.sellerId.slug,
+      sellerRatingAverage: Number(listing.sellerId.ratingAverage) || 0,
+      sellerReviewCount: Number(listing.sellerId.ratingCount) || 0,
+      sellerFollowerCount: Number(listing.sellerId.followerCount) || 0,
       price: Number(listing.price) || 0,
       availableQuantity: Math.max(0, (Number(listing.quantity) || 0) - (Number(listing.reserved) || 0)),
       condition: listing.condition ?? "new",
@@ -91,6 +94,9 @@ async function attachSellerOffers(products: any[]): Promise<void> {
                 sellerId: offer.sellerId,
                 sellerName: offer.sellerName,
                 sellerSlug: offer.sellerSlug,
+                sellerRatingAverage: offer.sellerRatingAverage,
+                sellerReviewCount: offer.sellerReviewCount,
+                sellerFollowerCount: offer.sellerFollowerCount,
                 deliveryFee: offer.deliveryFee,
                 freeDeliveryThreshold: offer.freeDeliveryThreshold,
                 deliveryRegions: offer.deliveryRegions,

@@ -1,41 +1,41 @@
 import mongoose, { Schema, Types, Model, HydratedDocument } from "mongoose";
 
-export type SellerStatus = "draft" | "pending" | "approved" | "rejected" | "suspended";
+export type StoreStatus = "draft" | "pending" | "approved" | "rejected" | "suspended";
 
-export interface ISellerStatusEvent {
+export interface IStoreStatusEvent {
   status: "approved" | "suspended";
   changedBy?: Types.ObjectId | null;
   at: Date;
   note: string;
 }
 
-export interface ISellerOwnerEvent {
+export interface IStoreOwnerEvent {
   fromUserId: Types.ObjectId;
   toUserId: Types.ObjectId;
   changedBy: Types.ObjectId;
   at: Date;
 }
 
-export type SellerPayoutOperator =
+export type StorePayoutOperator =
   | "CM_MTNMOBILEMONEY"
   | "CM_ORANGEMONEY"
   | "CM_EUMM";
 
-export interface ISellerPayoutDetails {
+export interface IStorePayoutDetails {
   beneficiaryName: string;
   phone: string;
-  operator: SellerPayoutOperator;
+  operator: StorePayoutOperator;
   updatedAt?: Date;
 }
 
-export interface ISeller {
+export interface IStore {
   ownerUserId: Types.ObjectId;
   businessName: string;
   legalName: string;
   slug: string;
   email: string;
   phone: string;
-  payoutDetails?: ISellerPayoutDetails | null;
+  payoutDetails?: IStorePayoutDetails | null;
   website?: string | null;
   registrationNumber?: string | null;
   pickupAddress: {
@@ -49,12 +49,15 @@ export interface ISeller {
   deliveryRegions: string[];
   estimatedDeliveryDays: number;
   deliveryInstructions?: string | null;
-  status: SellerStatus;
+  status: StoreStatus;
   setupCompletedAt?: Date | null;
   statusNote?: string | null;
-  statusHistory: ISellerStatusEvent[];
-  ownerHistory: ISellerOwnerEvent[];
+  statusHistory: IStoreStatusEvent[];
+  ownerHistory: IStoreOwnerEvent[];
   commissionRateBps: number;
+  followerCount: number;
+  ratingAverage: number;
+  ratingCount: number;
   reviewedBy?: Types.ObjectId | null;
   reviewedAt?: Date | null;
   submittedAt: Date;
@@ -62,10 +65,10 @@ export interface ISeller {
   updatedAt: Date;
 }
 
-export type SellerModel = Model<ISeller>;
-export type SellerDoc = HydratedDocument<ISeller>;
+export type StoreModel = Model<IStore>;
+export type StoreDoc = HydratedDocument<IStore>;
 
-const SellerSchema = new Schema<ISeller, SellerModel>(
+const StoreSchema = new Schema<IStore, StoreModel>(
   {
     ownerUserId: {
       type: Schema.Types.ObjectId,
@@ -112,7 +115,7 @@ const SellerSchema = new Schema<ISeller, SellerModel>(
     statusNote: { type: String, default: null, trim: true, maxlength: 1000 },
     statusHistory: {
       type: [
-        new Schema<ISellerStatusEvent>(
+        new Schema<IStoreStatusEvent>(
           {
             status: { type: String, enum: ["approved", "suspended"], required: true },
             changedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
@@ -126,7 +129,7 @@ const SellerSchema = new Schema<ISeller, SellerModel>(
     },
     ownerHistory: {
       type: [
-        new Schema<ISellerOwnerEvent>(
+        new Schema<IStoreOwnerEvent>(
           {
             fromUserId: { type: Schema.Types.ObjectId, ref: "User", required: true },
             toUserId: { type: Schema.Types.ObjectId, ref: "User", required: true },
@@ -140,15 +143,21 @@ const SellerSchema = new Schema<ISeller, SellerModel>(
     },
     // Basis points keep commission arithmetic exact. Admin can configure this later.
     commissionRateBps: { type: Number, default: 0, min: 0, max: 10000 },
+    followerCount: { type: Number, default: 0, min: 0 },
+    ratingAverage: { type: Number, default: 0, min: 0, max: 5 },
+    ratingCount: { type: Number, default: 0, min: 0 },
     reviewedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
     reviewedAt: { type: Date, default: null },
     submittedAt: { type: Date, default: Date.now },
   },
-  { timestamps: true },
+  {
+    timestamps: true,
+    collection: "stores",
+  },
 );
 
-const Seller: SellerModel =
-  (mongoose.models.Seller as SellerModel | undefined) ??
-  (mongoose.model("Seller", SellerSchema) as unknown as SellerModel);
+const Store: StoreModel =
+  (mongoose.models.Store as StoreModel | undefined) ??
+  (mongoose.model("Store", StoreSchema) as unknown as StoreModel);
 
-export default Seller;
+export default Store;

@@ -149,7 +149,7 @@ const ProductSchema = new Schema(
       required: true,
     },
     brand: { type: Schema.Types.ObjectId, ref: "Brand", required: true },
-    createdBySellerId: { type: Schema.Types.ObjectId, ref: "Seller", default: null, index: true, select: false },
+    createdBySellerId: { type: Schema.Types.ObjectId, ref: "Store", default: null, index: true, select: false },
     categoryName: { type: String, trim: true, default: "" },
     brandName: { type: String, trim: true, default: "" },
     hasVariants: { type: Boolean, default: false },

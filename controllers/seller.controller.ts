@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import slugify from "slugify";
 import { randomBytes } from "node:crypto";
-import Seller from "../models/Seller.js";
+import Store from "../models/Store.js";
 import User from "../models/User.js";
 import SellerListing from "../models/SellerListing.js";
 import ProductEditRequest from "../models/ProductEditRequest.js";
@@ -369,7 +369,7 @@ export async function getMySeller(
     }
     filter._id = new mongoose.Types.ObjectId(requestedId);
   }
-  const seller: any = await Seller.findOne(filter).sort({ createdAt: 1 });
+  const seller: any = await Store.findOne(filter).sort({ createdAt: 1 });
   // Older store records may still be pending from the manual workflow. Make
   // them active on the owner's next seller portal visit.
   if (seller?.status === "pending") {
@@ -395,7 +395,7 @@ export async function listMyStores(req: Request, res: Response): Promise<void> {
   if (!req.user || !["customer", "seller", "admin"].includes(req.user.role)) {
     throw new ForbiddenError("A store account is required to access your stores.");
   }
-  const stores = await Seller.find({ ownerUserId: req.user!.id })
+  const stores = await Store.find({ ownerUserId: req.user!.id })
     .select("businessName legalName slug email phone status statusNote setupCompletedAt pickupAddress deliveryRegions createdAt updatedAt")
     .sort({ createdAt: 1 })
     .lean();
@@ -414,7 +414,7 @@ export async function createMyStore(req: Request, res: Response): Promise<void> 
   const owner = await User.findById(req.user!.id).select("role email");
   if (!owner) throw new AppError("User no longer exists.", 401);
   const baseSlug = slug(businessName);
-  const seller = await Seller.create({
+  const seller = await Store.create({
     ownerUserId: owner._id,
     businessName,
     slug: `${baseSlug}-${randomBytes(3).toString("hex")}`,
@@ -439,7 +439,7 @@ export async function updateMyStoreDetails(req: Request, res: Response): Promise
   if (!mongoose.Types.ObjectId.isValid(storeId)) {
     throw new ValidationError({ storeId: ["Invalid store ID."] });
   }
-  const seller: any = await Seller.findOne({ _id: storeId, ownerUserId: req.user!.id });
+  const seller: any = await Store.findOne({ _id: storeId, ownerUserId: req.user!.id });
   if (!seller) throw new AppError("Store not found.", 404);
   if (seller.status === "suspended") {
     throw new AppError("This store is suspended. Contact Novaorizon support before changing its account details.", 403);
@@ -529,13 +529,13 @@ export async function applyAsSeller(
   let seller: any = null;
   if (requestedId) {
     if (!mongoose.Types.ObjectId.isValid(requestedId)) throw new ValidationError({ storeId: ["Invalid store ID."] });
-    seller = await Seller.findOne({ _id: requestedId, ownerUserId: req.user!.id }).select("_id businessName");
+    seller = await Store.findOne({ _id: requestedId, ownerUserId: req.user!.id }).select("_id businessName");
   } else {
-    seller = await Seller.findOne({ ownerUserId: req.user!.id }).sort({ createdAt: 1 }).select("_id businessName");
+    seller = await Store.findOne({ ownerUserId: req.user!.id }).sort({ createdAt: 1 }).select("_id businessName");
   }
   if (!seller) {
     const businessName = clean(req.body?.businessName, 120) || "My Store";
-    seller = await Seller.create({
+    seller = await Store.create({
       ownerUserId: req.user!.id,
       businessName,
       slug: `${slug(businessName)}-${randomBytes(3).toString("hex")}`,
@@ -1476,7 +1476,7 @@ export async function createAdminSellerStore(req: Request, res: Response): Promi
   const owner: any = await User.findById(req.user!.id).select("_id name email role");
   if (!owner || owner.role !== "admin") throw new ForbiddenError("An admin account is required to create an admin-owned store.");
 
-  const store = await Seller.create({
+  const store = await Store.create({
     ownerUserId: owner._id,
     businessName,
     legalName: "",
@@ -1495,7 +1495,7 @@ export async function createAdminSellerStore(req: Request, res: Response): Promi
     ownerHistory: [],
     submittedAt: new Date(),
   });
-  const result = await Seller.findById(store._id)
+  const result = await Store.findById(store._id)
     .populate("ownerUserId", "name email")
     .lean();
   res.status(201).json({ data: result });
@@ -1505,7 +1505,7 @@ export async function updateAdminSellerStore(req: Request, res: Response): Promi
   await connection();
   const id = param(req, "sellerId");
   if (!mongoose.Types.ObjectId.isValid(id)) throw new AppError("Store not found.", 404);
-  const seller: any = await Seller.findById(id);
+  const seller: any = await Store.findById(id);
   if (!seller) throw new AppError("Store not found.", 404);
   const body = req.body ?? {};
 
@@ -1569,7 +1569,7 @@ export async function updateAdminSellerStore(req: Request, res: Response): Promi
   if (body.deliveryInstructions !== undefined) seller.deliveryInstructions = clean(body.deliveryInstructions, 1000) || null;
 
   await seller.save();
-  const updated = await Seller.findById(seller._id)
+  const updated = await Store.findById(seller._id)
     .populate("ownerUserId", "name email")
     .lean();
   res.json({ data: updated });
@@ -1601,7 +1601,7 @@ export async function listAdminSellerStores(req: Request, res: Response): Promis
     ];
   }
 
-  const sellers: any[] = await Seller.find(filter)
+  const sellers: any[] = await Store.find(filter)
     .select("businessName legalName slug email phone status statusNote statusHistory pickupAddress deliveryRegions createdAt updatedAt ownerUserId")
     .populate("ownerUserId", "name email")
     .populate("statusHistory.changedBy", "name email")
@@ -1659,7 +1659,7 @@ export async function getAdminSellerStore(req: Request, res: Response): Promise<
   await expireUnconfirmedSellerFulfillments();
   const id = param(req, "sellerId");
   if (!mongoose.Types.ObjectId.isValid(id)) throw new AppError("Store not found.", 404);
-  const seller: any = await Seller.findById(id)
+  const seller: any = await Store.findById(id)
     .populate("ownerUserId", "name email")
     .populate("ownerHistory.fromUserId", "name email")
     .populate("ownerHistory.toUserId", "name email")
@@ -1712,7 +1712,7 @@ export async function transferAdminSellerStoreOwner(req: Request, res: Response)
     throw new ValidationError({ email: ["Enter the email address of an existing seller account."] });
   }
   const [store, nextOwner] = await Promise.all([
-    Seller.findById(id),
+    Store.findById(id),
     User.findOne({ email }).select("_id name email role"),
   ]);
   if (!store) throw new AppError("Store not found.", 404);
@@ -1731,7 +1731,7 @@ export async function transferAdminSellerStoreOwner(req: Request, res: Response)
   });
   store.ownerUserId = nextOwner._id;
   await store.save();
-  const updated = await Seller.findById(store._id)
+  const updated = await Store.findById(store._id)
     .populate("ownerUserId", "name email")
     .populate("ownerHistory.fromUserId", "name email")
     .populate("ownerHistory.toUserId", "name email")
@@ -1750,7 +1750,7 @@ export async function updateAdminSellerStatus(req: Request, res: Response): Prom
     throw new ValidationError({ status: ["Choose active or suspended."] });
   }
   if (!note) throw new ValidationError({ note: ["A reason is required for this status change."] });
-  const seller: any = await Seller.findById(id);
+  const seller: any = await Store.findById(id);
   if (!seller) throw new AppError("Store not found.", 404);
   if (seller.status === status) {
     throw new AppError(`This store is already ${status === "approved" ? "active" : "suspended"}.`, 409);

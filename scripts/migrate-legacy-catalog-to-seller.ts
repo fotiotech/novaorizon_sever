@@ -3,7 +3,7 @@ import { connection } from "../config/db.js";
 import Brand from "../models/Brand.js";
 import Order from "../models/Order.js";
 import Product from "../models/Product.js";
-import Seller from "../models/Seller.js";
+import Store from "../models/Store.js";
 import SellerListing from "../models/SellerListing.js";
 import User from "../models/User.js";
 import { getCategoryAttributeSets } from "../utils/category-inheritance.js";
@@ -195,7 +195,7 @@ function stockFingerprint(product: any): string {
 async function main() {
   await connection();
   const [seller, owner] = await Promise.all([
-    Seller.findById(storeId).select("ownerUserId businessName status estimatedDeliveryDays deliveryInstructions").lean(),
+    Store.findById(storeId).select("ownerUserId businessName status estimatedDeliveryDays deliveryInstructions").lean(),
     User.findById(expectedOwnerId).select("role").lean(),
   ]);
   if (!seller) throw new Error("The supplied store ID does not match a Seller record.");

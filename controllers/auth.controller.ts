@@ -2,7 +2,7 @@ import type { Request, Response } from "express";
 import crypto from "node:crypto";
 import User from "../models/User.js";
 import Customer from "../models/Customer.js";
-import Seller from "../models/Seller.js";
+import Store from "../models/Store.js";
 import { connection } from "../config/db.js";
 import { env } from "../config/env.js";
 import {
@@ -190,7 +190,7 @@ export async function signup(req: Request, res: Response): Promise<void> {
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-|-$/g, "")
           .slice(0, 70) || "store";
-      store = await Seller.create({
+      store = await Store.create({
         ownerUserId: user._id,
         businessName,
         slug: `${storeSlug}-${crypto.randomBytes(3).toString("hex")}`,

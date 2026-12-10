@@ -2,7 +2,7 @@ import mongoose from "mongoose";
 import { connection } from "../config/db.js";
 import Order from "../models/Order.js";
 import Product from "../models/Product.js";
-import Seller from "../models/Seller.js";
+import Store from "../models/Store.js";
 import SellerListing from "../models/SellerListing.js";
 import User from "../models/User.js";
 
@@ -21,7 +21,7 @@ try {
   await connection();
 
   const [seller, owner] = await Promise.all([
-    Seller.findById(storeId).select("ownerUserId status").lean(),
+    Store.findById(storeId).select("ownerUserId status").lean(),
     User.findById(expectedOwnerId).select("role").lean(),
   ]);
   if (!seller) throw new Error("The supplied store ID does not match a Seller record.");

@@ -1,5 +1,5 @@
 import mongoose, { Schema, type HydratedDocument, type Model, type Types } from "mongoose";
-import type { SellerPayoutOperator } from "./Seller.js";
+import type { StorePayoutOperator } from "./Store.js";
 
 export type SellerPayoutBatchStatus = "queued" | "initiating" | "processing" | "paid" | "failed" | "unknown" | "cancelled";
 
@@ -22,7 +22,7 @@ export interface ISellerPayoutBatch {
   destination: {
     beneficiaryName: string;
     phone: string;
-    operator: SellerPayoutOperator;
+    operator: StorePayoutOperator;
   };
   providerTransactionId?: string | null;
   operatorTransactionId?: string | null;
@@ -42,7 +42,7 @@ export type SellerPayoutBatchModel = Model<ISellerPayoutBatch>;
 
 const SellerPayoutBatchSchema = new Schema<ISellerPayoutBatch, SellerPayoutBatchModel>(
   {
-    sellerId: { type: Schema.Types.ObjectId, ref: "Seller", required: true, index: true },
+    sellerId: { type: Schema.Types.ObjectId, ref: "Store", required: true, index: true },
     periodKey: { type: String, required: true },
     periodStart: { type: Date, required: true },
     scheduledAt: { type: Date, required: true },

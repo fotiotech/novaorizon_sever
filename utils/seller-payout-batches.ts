@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import mongoose from "mongoose";
 import Order from "../models/Order.js";
-import Seller from "../models/Seller.js";
+import Store from "../models/Store.js";
 import SellerPayoutBatch from "../models/SellerPayoutBatch.js";
 import { connection } from "../config/db.js";
 import { AppError } from "../middleware/error.middleware.js";
@@ -234,7 +234,7 @@ async function createCurrentWeekBatches(now: Date): Promise<void> {
 
   for (const { sellerId, allocations } of bySeller.values()) {
     if (!allocations.length || await SellerPayoutBatch.exists({ sellerId, periodKey: period.key })) continue;
-    const seller: any = await Seller.findById(sellerId).select("payoutDetails").lean();
+    const seller: any = await Store.findById(sellerId).select("payoutDetails").lean();
     const details = seller?.payoutDetails;
     if (!details?.beneficiaryName || !details?.phone || !details?.operator) continue;
     const amount = allocations.reduce((sum, allocation) => sum + allocation.amount, 0);

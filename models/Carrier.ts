@@ -33,7 +33,7 @@ const CarrierSchema = new Schema<ICarrier, CarrierModel>(
   {
     storeId: {
       type: Schema.Types.ObjectId,
-      ref: "Seller",
+      ref: "Store",
       default: null,
       index: true,
     },

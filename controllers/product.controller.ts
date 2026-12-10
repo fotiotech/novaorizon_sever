@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import { randomUUID } from "node:crypto";
 import slugify from "slugify";
 import Product from "../models/Product.js";
-import Seller from "../models/Seller.js";
+import Store from "../models/Store.js";
 import ProductEditRequest from "../models/ProductEditRequest.js";
 import "../models/Brand.js";
 import Category from "../models/Category.js";
@@ -868,7 +868,7 @@ export async function listProductReviewQueue(_req: Request, res: Response): Prom
     reviewStatus: "pending_review",
   })
     .select("+createdBySellerId")
-    .populate({ path: "createdBySellerId", model: Seller, select: "businessName slug" })
+    .populate({ path: "createdBySellerId", model: Store, select: "businessName slug" })
     .populate("brand", "name logoUrl")
     .populate("categoryId", "name slug")
     .sort({ updatedAt: -1 })
@@ -906,7 +906,7 @@ export async function reviewSellerCreatedProduct(req: Request, res: Response): P
 
   const result = await Product.findById(product._id)
     .select("+createdBySellerId")
-    .populate({ path: "createdBySellerId", model: Seller, select: "businessName slug" })
+    .populate({ path: "createdBySellerId", model: Store, select: "businessName slug" })
     .populate("brand", "name logoUrl")
     .populate("categoryId", "name slug")
     .lean();

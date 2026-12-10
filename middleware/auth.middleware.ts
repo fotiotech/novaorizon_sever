@@ -2,7 +2,7 @@ import type { Request, Response, NextFunction } from "express";
 import { verifyToken } from "../utils/jwt.js";
 import { AppError, ForbiddenError, UnauthorizedError } from "./error.middleware.js";
 import { readSessionToken, resolveAudience } from "../utils/auth-cookies.js";
-import Seller from "../models/Seller.js";
+import Store from "../models/Store.js";
 import User from "../models/User.js";
 import { connection } from "../config/db.js";
 
@@ -155,7 +155,7 @@ function requireSellerStoreAccess(allowSuspended: boolean) {
             next(new AppError("The selected store is invalid.", 400));
             return;
           }
-          seller = await Seller.findOne({
+          seller = await Store.findOne({
             _id: requestedStoreId,
             ownerUserId: req.user!.id,
             status: statusFilter,
@@ -163,7 +163,7 @@ function requireSellerStoreAccess(allowSuspended: boolean) {
             .select("_id ownerUserId status")
             .lean();
         } else {
-          const stores = await Seller.find({
+          const stores = await Store.find({
             ownerUserId: req.user!.id,
             status: statusFilter,
         })

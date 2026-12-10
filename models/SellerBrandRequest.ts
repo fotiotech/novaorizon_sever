@@ -21,7 +21,7 @@ export type SellerBrandRequestModel = Model<ISellerBrandRequest>;
 
 const SellerBrandRequestSchema = new Schema<ISellerBrandRequest>(
   {
-    sellerId: { type: Schema.Types.ObjectId, ref: "Seller", required: true, index: true },
+    sellerId: { type: Schema.Types.ObjectId, ref: "Store", required: true, index: true },
     brandName: { type: String, required: true, trim: true, maxlength: 120 },
     normalizedName: { type: String, required: true, lowercase: true, trim: true, index: true },
     logoUrl: { type: String, default: null, trim: true },

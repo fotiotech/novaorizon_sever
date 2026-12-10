@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
 import SellerListing from "../models/SellerListing.js";
-import Seller from "../models/Seller.js";
+import Store from "../models/Store.js";
 
 /**
  * Stock accounting for orders.
@@ -258,7 +258,7 @@ export async function reserveSellerListing(
       .select("sellerId quantity reserved variants isActive")
       .lean();
     if (!listing?.isActive) return false;
-    if (!await Seller.exists({ _id: listing.sellerId, status: "approved" })) return false;
+    if (!await Store.exists({ _id: listing.sellerId, status: "approved" })) return false;
 
     if (variantId) {
       const variant = (listing.variants ?? []).find(

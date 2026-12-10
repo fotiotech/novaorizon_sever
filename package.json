@@ -11,6 +11,7 @@
     "test:checkout": "npm run build && node --test --test-isolation=none tests/checkout.test.mjs",
     "test:build": "node scripts/verify-build.mjs",
     "migrate:seller-multistore": "tsx scripts/migrate-seller-multistore-index.ts",
+    "migrate:store-collection": "tsx scripts/migrate-seller-collection-to-stores.ts",
     "typecheck:prod": "tsc -p tsconfig.build.json --noEmit"
   },
   "keywords": [],
