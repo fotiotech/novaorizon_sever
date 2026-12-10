@@ -142,7 +142,7 @@ export async function getPromotionOptions(
     collections,
   ] = await Promise.all([
       CustomerGroup.find().lean(),
-      Promotion.find().select("name _id").sort({ createdAt: -1 }).lean(),
+      Promotion.find({ storeId: { $exists: false } }).select("name _id").sort({ createdAt: -1 }).lean(),
       Product.find()
         .select("name _id sku price images")
         .sort({ createdAt: -1 })
@@ -153,7 +153,7 @@ export async function getPromotionOptions(
         .select("name type discountValue conditions.endDate isActive")
         .sort({ createdAt: -1 })
         .lean(),
-      Collection.find().select("name _id").sort({ name: 1 }).lean(),
+      Collection.find({ storeId: { $exists: false } }).select("name _id").sort({ name: 1 }).lean(),
     ]);
 
   res.json({
@@ -332,7 +332,7 @@ export async function updatePromotion(
   await connection();
 
   const data = req.body ?? {};
-  const existing: any = await Promotion.findById(id).lean();
+  const existing: any = await Promotion.findOne({ _id: id, storeId: { $exists: false } }).lean();
   if (!existing) throw new AppError("Promotion not found", 404);
 
   let offerPromotionType: any = null;
@@ -404,8 +404,8 @@ export async function updatePromotion(
   }
 
   try {
-    const updated = await Promotion.findByIdAndUpdate(
-      id,
+    const updated = await Promotion.findOneAndUpdate(
+      { _id: id, storeId: { $exists: false } },
       { $set: update },
       { new: true, runValidators: true },
     ).lean();
@@ -438,7 +438,7 @@ export async function deletePromotion(
     );
   }
 
-  const result = await Promotion.findByIdAndDelete(id).lean();
+  const result = await Promotion.findOneAndDelete({ _id: id, storeId: { $exists: false } }).lean();
   if (!result) throw new AppError("Promotion not found", 404);
   invalidateRenderPromotionCache();
   void revalidateClientTags(["blocks", "promotions"]);
@@ -451,7 +451,7 @@ export async function getPromotion(req: Request, res: Response): Promise<void> {
     throw new ValidationError({ id: ["Invalid promotion ID"] });
   await connection();
 
-  const promotion = await Promotion.findById(id)
+  const promotion = await Promotion.findOne({ _id: id, storeId: { $exists: false } })
     .populate("customerEligibility.customerGroupIds")
     .populate("exclusiveWith")
     .populate("scope.productIds")
@@ -473,8 +473,8 @@ export async function listPromotions(
   const skip = Math.max(0, Number(req.query.skip) || 0);
 
   const [data, total] = await Promise.all([
-    Promotion.find().sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
-    Promotion.countDocuments(),
+    Promotion.find({ storeId: { $exists: false } }).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    Promotion.countDocuments({ storeId: { $exists: false } }),
   ]);
 
   res.json({ data: { data, total, limit, skip } });
@@ -487,7 +487,7 @@ export async function getSelectablePromotions(
   res: Response,
 ): Promise<void> {
   await connection();
-  const promotions = await Promotion.find({ "scope.appliesTo": "products" })
+  const promotions = await Promotion.find({ storeId: { $exists: false }, "scope.appliesTo": "products" })
     .select("name code isActive promotionType.calculationType")
     .sort({ createdAt: -1 })
     .lean();
@@ -515,6 +515,7 @@ export async function getProductPromotions(
   }
 
   const promotions = await Promotion.find({
+    storeId: { $exists: false },
     "scope.appliesTo": "products",
     "scope.productIds": productId,
   })
@@ -542,6 +543,7 @@ export async function syncProductPromotions(
 
   await Promotion.updateMany(
     {
+      storeId: { $exists: false },
       "scope.appliesTo": "products",
       "scope.productIds": productId,
       _id: { $nin: validIds },
@@ -552,6 +554,7 @@ export async function syncProductPromotions(
   if (validIds.length > 0) {
     await Promotion.updateMany(
       {
+        storeId: { $exists: false },
         _id: { $in: validIds },
         "scope.appliesTo": "products",
         "scope.productIds": { $ne: productId },

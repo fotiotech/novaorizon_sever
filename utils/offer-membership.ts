@@ -8,7 +8,10 @@ async function collectionProductIds(collectionId: string): Promise<Set<string>> 
   const hit = cache.get(collectionId);
   if (hit && hit.expires > Date.now()) return hit.ids;
 
-  const collection: any = await Collection.findById(collectionId).lean();
+  const collection: any = await Collection.findOne({
+    _id: collectionId,
+    storeId: { $exists: false },
+  }).lean();
   const ids = new Set<string>();
   if (collection) {
     const items = await resolveCollection(collectionId, {}, 2000);

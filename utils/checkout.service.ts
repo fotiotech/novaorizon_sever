@@ -580,6 +580,7 @@ export async function createCheckoutOrder(
 
       promoItems.push({
         productId: String(product._id),
+        sellerListingId: sellerOffer ? String(sellerOffer.listing._id) : undefined,
         quantity,
         unitPrice,
         categoryIds: product.categoryId ? [String(product.categoryId)] : [],
@@ -697,13 +698,19 @@ export async function createCheckoutOrder(
     const sellerFulfillmentEntries = Array.from(fulfillmentBySeller.values());
     let allocatedStoreAmount = 0;
     const sellerFulfillments = sellerFulfillmentEntries.map((group, index) => {
-      // Split the final order discount across each seller's full payable amount
-      // (items plus delivery). This keeps the cash due to all sellers equal to
-      // the customer-facing order total, including free-shipping promotions.
+      // Store promotions are funded entirely by that store. Platform promotions
+      // are shared proportionally across seller fulfillments.
       const groupGross = group.subtotal + group.deliveryFee;
       const orderGross = subtotal + shippingCost;
+      const applied = discountResult.applied ?? [];
+      const storeDiscount = applied
+        .filter((promotion: any) => String(promotion.storeId ?? "") === String(group.seller._id))
+        .reduce((sum: number, promotion: any) => sum + (Number(promotion.discount) || 0), 0);
+      const platformDiscount = applied
+        .filter((promotion: any) => !promotion.storeId)
+        .reduce((sum: number, promotion: any) => sum + (Number(promotion.discount) || 0), 0);
       const discountShare = orderGross > 0
-        ? Math.min(groupGross, discount * (groupGross / orderGross))
+        ? Math.min(groupGross, storeDiscount + platformDiscount * (groupGross / orderGross))
         : 0;
       const codAmount = index === sellerFulfillmentEntries.length - 1
         ? Math.max(0, Math.round(total - allocatedStoreAmount))

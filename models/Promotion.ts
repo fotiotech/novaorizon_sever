@@ -79,6 +79,8 @@ export interface IPromotionScope {
 }
 
 export interface IPromotion {
+  /** Null/absent for platform-wide promotions; set for store-managed offers. */
+  storeId?: Types.ObjectId | null;
   /** Reusable offer this promotion is built from (optional). */
   offerId?: Types.ObjectId | null;
   promotionType: IPromotionType;
@@ -215,6 +217,7 @@ const PromotionScopeSchema = new Schema(
 
 const PromotionSchema = new Schema<IPromotion, PromotionModel>(
   {
+    storeId: { type: Schema.Types.ObjectId, ref: "Store", default: undefined, index: true },
     offerId: { type: Schema.Types.ObjectId, ref: "Offer", default: null },
     promotionType: { type: PromotionTypeSchema, required: true },
     scope: { type: PromotionScopeSchema, default: () => ({}) },
@@ -228,7 +231,7 @@ const PromotionSchema = new Schema<IPromotion, PromotionModel>(
       uppercase: true,
       unique: true,
       sparse: true,
-      default: null,
+      default: undefined,
     },
     startDate: { type: Date, required: true },
     endDate: { type: Date, required: true },
@@ -256,6 +259,7 @@ PromotionSchema.index({ isActive: 1, startDate: 1, endDate: 1 });
 PromotionSchema.index({ offerId: 1 });
 PromotionSchema.index({ "promotionType.calculationType": 1 });
 PromotionSchema.index({ "scope.appliesTo": 1, "scope.productIds": 1 });
+PromotionSchema.index({ storeId: 1, isActive: 1, startDate: 1, endDate: 1 });
 PromotionSchema.index({ "scope.appliesTo": 1, "scope.categoryIds": 1 });
 PromotionSchema.index({ "scope.appliesTo": 1, "scope.brandIds": 1 });
 

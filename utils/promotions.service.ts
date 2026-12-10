@@ -5,6 +5,7 @@ import { connection } from "../config/db.js";
 import Promotion from "../models/Promotion.js";
 import Product from "../models/Product.js";
 import Offer from "../models/Offer.js";
+import SellerListing from "../models/SellerListing.js";
 import { promotionMatchesProduct } from "./promotion-rules.js";
 import { attachOfferCollectionMembership } from "./offer-membership.js";
 import PromotionUsage from "../models/PromotionUsage.js";
@@ -22,6 +23,10 @@ export interface CartItem {
   quantity: number;
   /** Price per unit, in the smallest currency unit (e.g. CFA). */
   unitPrice: number;
+  /** Marketplace listing selected by checkout; verified against SellerListing. */
+  sellerListingId?: string;
+  /** Filled from the trusted listing record before seller promotions are evaluated. */
+  storeId?: string;
 }
 
 export interface Cart {
@@ -47,6 +52,7 @@ export interface ApplicablePromotion {
   discount: number;
   label: string;
   requiresCode: boolean;
+  storeId?: string;
 }
 
 export interface DiscountResult {
@@ -185,6 +191,15 @@ function buildScopedCart(
   products?: Map<string, any>,
   offer?: any,
 ): Cart {
+  if (promotion?.storeId) {
+    const storeId = String(promotion.storeId);
+    cart = { ...cart, items: cart.items.filter((item) => item.storeId === storeId) };
+    if (!cart.items.length) return { ...cart, subtotal: 0 };
+    cart = {
+      ...cart,
+      subtotal: cart.items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0),
+    };
+  }
   const scope = promotion?.scope;
   if (!scope || !scope.appliesTo || scope.appliesTo === "all") return cart;
 
@@ -206,6 +221,32 @@ function buildScopedCart(
   const subtotal = items.reduce((s, i) => s + i.unitPrice * i.quantity, 0);
 
   return { ...cart, items, subtotal };
+}
+
+/** Resolve listing ownership from the database. Client supplied store IDs are never trusted. */
+async function hydrateSellerListingContext(cart: Cart): Promise<Cart> {
+  const listingIds = [...new Set(cart.items.map((item) => item.sellerListingId).filter(Boolean))];
+  if (!listingIds.length) return cart;
+  const validIds = listingIds.filter((id) => isValidObjectId(id!));
+  if (!validIds.length) return { ...cart, items: cart.items.map((item) => ({ ...item, storeId: undefined })) };
+  const listings: any[] = await SellerListing.find({
+    _id: { $in: validIds },
+    isActive: true,
+  }).select("_id sellerId productId").lean();
+  const ownership = new Map(listings.map((listing) => [String(listing._id), {
+    productId: String(listing.productId),
+    storeId: String(listing.sellerId),
+  }]));
+  return {
+    ...cart,
+    items: cart.items.map((item) => {
+      const listing = item.sellerListingId ? ownership.get(item.sellerListingId) : undefined;
+      return {
+        ...item,
+        storeId: listing && listing.productId === String(item.productId) ? listing.storeId : undefined,
+      };
+    }),
+  };
 }
 
 /** Sizing information the discount calculators need when the cart has
@@ -507,6 +548,9 @@ function resolveConflicts(candidates: ApplicablePromotion[]): {
     if (!c.stackable) {
       for (const other of sorted) {
         if (other._id !== c._id && !blockedBy.has(other._id)) {
+          // Promotions from separate seller stores target different listing
+          // ownership and should not suppress one another.
+          if (c.storeId && other.storeId && c.storeId !== other.storeId) continue;
           blockedBy.set(other._id, `Not stackable with ${c.name}`);
         }
       }
@@ -563,6 +607,7 @@ export async function getApplicablePromotions(
   codes: string[] = [],
 ): Promise<ApplicablePromotion[]> {
   await connection();
+  cart = await hydrateSellerListingContext(cart);
   const now = new Date();
   const upperCodes = codes.map((c) => c.trim().toUpperCase()).filter(Boolean);
 
@@ -618,6 +663,7 @@ export async function getApplicablePromotions(
       discount,
       label: labelFor(p, offer),
       requiresCode: !!p.code,
+      ...(p.storeId ? { storeId: String(p.storeId) } : {}),
     });
     eligibleIds.push(p._id.toString());
   }
@@ -674,6 +720,7 @@ export async function validatePromotionCode(
   { ok: true; promotion: ApplicablePromotion } | { ok: false; reason: string }
 > {
   await connection();
+  cart = await hydrateSellerListingContext(cart);
   const normalized = code.trim().toUpperCase();
   if (!normalized) return { ok: false, reason: "Enter a code" };
 
@@ -738,6 +785,7 @@ export async function validatePromotionCode(
       discount,
       label: labelFor(promotion, offer),
       requiresCode: true,
+      ...(promotion.storeId ? { storeId: String(promotion.storeId) } : {}),
     },
   };
 }

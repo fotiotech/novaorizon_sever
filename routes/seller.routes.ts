@@ -45,6 +45,15 @@ import {
 } from "../controllers/carrier.controller.js";
 import { updateSellerCreatedProduct } from "../controllers/product.controller.js";
 import {
+  createMyStoreCollection,
+  createMyStorePromotion,
+  deleteMyStoreCollection,
+  deleteMyStorePromotion,
+  getMyStorefrontContent,
+  updateMyStoreCollection,
+  updateMyStorePromotion,
+} from "../controllers/seller-storefront.controller.js";
+import {
   requireAdmin,
   requireActiveSeller,
   requireSellerStoreMember,
@@ -80,6 +89,13 @@ sellerRouter.get("/me/catalog/schema/:categoryId", requireActiveSeller, asyncHan
 sellerRouter.get("/me/brand-requests", requireActiveSeller, asyncHandler(listMyBrandRequests));
 sellerRouter.post("/me/brand-requests", requireActiveSeller, asyncHandler(createBrandRequest));
 sellerRouter.post("/me/catalog-products", requireActiveSeller, asyncHandler(createCatalogProduct));
+sellerRouter.get("/me/storefront", requireActiveSeller, asyncHandler(getMyStorefrontContent));
+sellerRouter.post("/me/storefront/collections", requireActiveSeller, asyncHandler(createMyStoreCollection));
+sellerRouter.patch("/me/storefront/collections/:collectionId", requireActiveSeller, asyncHandler(updateMyStoreCollection));
+sellerRouter.delete("/me/storefront/collections/:collectionId", requireActiveSeller, asyncHandler(deleteMyStoreCollection));
+sellerRouter.post("/me/storefront/promotions", requireActiveSeller, asyncHandler(createMyStorePromotion));
+sellerRouter.patch("/me/storefront/promotions/:promotionId", requireActiveSeller, asyncHandler(updateMyStorePromotion));
+sellerRouter.delete("/me/storefront/promotions/:promotionId", requireActiveSeller, asyncHandler(deleteMyStorePromotion));
 sellerRouter.get("/me/orders", requireSellerStoreMember, asyncHandler(listMySellerOrders));
 sellerRouter.patch("/me/orders/:orderNumber/fulfillment", requireSellerStoreMember, asyncHandler(updateMySellerOrder));
 

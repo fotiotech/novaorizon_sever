@@ -178,7 +178,7 @@ export async function resolveCollection(
   ctx: ResolveContext = {},
   limitOverride?: number,
 ): Promise<NormalizedContentItem[]> {
-  const collection: any = await Collection.findById(collectionId).lean();
+  const collection: any = await Collection.findOne({ _id: collectionId, storeId: { $exists: false } }).lean();
   if (!collection || collection.status === "inactive") return [];
 
   const limit =

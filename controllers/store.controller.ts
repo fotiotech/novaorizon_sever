@@ -4,6 +4,10 @@ import Order from "../models/Order.js";
 import Store from "../models/Store.js";
 import StoreFollow from "../models/StoreFollow.js";
 import StoreReview from "../models/StoreReview.js";
+import Collection from "../models/Collection.js";
+import Promotion from "../models/Promotion.js";
+import Product from "../models/Product.js";
+import SellerListing from "../models/SellerListing.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
 import { consumeRateLimit } from "../utils/rate-limit.js";
@@ -32,6 +36,98 @@ export async function getPublicStore(req: Request, res: Response): Promise<void>
     .select("businessName slug website deliveryRegions estimatedDeliveryDays createdAt followerCount ratingAverage ratingCount")
     .lean();
   if (!store) throw new AppError("Store not found.", 404);
+
+  const now = new Date();
+  const [listings, collections, promotions] = await Promise.all([
+    SellerListing.find({ sellerId: store._id, isActive: true })
+      .select("_id productId price quantity reserved variants")
+      .lean(),
+    Collection.find({ storeId: store._id, targetType: "Product", status: "active" })
+      .sort({ order: 1, created_at: -1 })
+      .lean(),
+    Promotion.find({ storeId: store._id, isActive: true, startDate: { $lte: now }, endDate: { $gte: now } })
+      .select("_id name description imageUrl code startDate endDate priority promotionType propertyValues scope")
+      .lean(),
+  ]);
+  const listingByProduct = new Map(listings.map((listing: any) => [String(listing.productId), listing]));
+  const productIds = [...listingByProduct.keys()];
+  const automaticPercentDiscount = new Map<string, { percent: number; name: string; label: string }>();
+  for (const promotion of promotions as any[]) {
+    if (promotion.code || promotion.promotionType?.calculationType !== "percentage") continue;
+    const values = promotion.propertyValues instanceof Map
+      ? Object.fromEntries(promotion.propertyValues)
+      : promotion.propertyValues ?? {};
+    const percent = Number(values.percentage);
+    if (!Number.isFinite(percent) || percent <= 0 || percent > 100) continue;
+    const label = `${percent}% off`;
+    for (const productId of (promotion.scope?.productIds ?? []).map(String)) {
+      const current = automaticPercentDiscount.get(productId);
+      if (!current || percent > current.percent) {
+        automaticPercentDiscount.set(productId, { percent, name: promotion.name, label });
+      }
+    }
+  }
+  const products: any[] = productIds.length
+    ? await Product.find({ _id: { $in: productIds }, status: "active" })
+        .select("name slug images price")
+        .lean()
+    : [];
+  const storeProducts = products.map((product: any) => {
+    const listing: any = listingByProduct.get(String(product._id));
+    const activeVariants = (listing.variants ?? []).filter((variant: any) => variant.isActive !== false);
+    const quantity = (activeVariants.length
+      ? activeVariants.reduce((sum: number, variant: any) => sum + Math.max(0, Number(variant.quantity) - Number(variant.reserved || 0)), 0)
+      : Math.max(0, Number(listing.quantity) - Number(listing.reserved || 0)));
+    const variantPrice = activeVariants.length
+      ? Math.min(...activeVariants.map((variant: any) => Number(variant.price)).filter((price: number) => price > 0))
+      : undefined;
+    const basePrice = Number(activeVariants.length && Number.isFinite(variantPrice)
+      ? variantPrice
+      : (listing.price ?? product.price)) || 0;
+    const discount = automaticPercentDiscount.get(String(product._id));
+    return {
+      _id: String(product._id),
+      listingId: String(listing._id),
+      name: product.name,
+      slug: product.slug,
+      image: product.images?.[0] ?? null,
+      price: basePrice,
+      salePrice: discount ? Math.max(0, Math.round(basePrice * (1 - discount.percent / 100))) : null,
+      promotion: discount ? { name: discount.name, label: discount.label } : null,
+      quantity,
+    };
+  });
+  const productCardById = new Map(storeProducts.map((product: any) => [product._id, product]));
+  const storefrontCollections = collections.map((collection: any) => ({
+    _id: String(collection._id),
+    name: collection.name,
+    description: collection.description ?? null,
+    products: (collection.items ?? [])
+      .map((id: any) => productCardById.get(String(id)))
+      .filter(Boolean),
+  })).filter((collection: any) => collection.products.length > 0);
+  const storefrontPromotions = promotions.map((promotion: any) => {
+    const ids = (promotion.scope?.productIds ?? []).map(String);
+    const propertyValues = promotion.propertyValues instanceof Map
+      ? Object.fromEntries(promotion.propertyValues)
+      : promotion.propertyValues ?? {};
+    const calculationType = promotion.promotionType?.calculationType;
+    const value = Number(propertyValues.percentage ?? propertyValues.amount ?? 0);
+    const label = calculationType === "percentage"
+      ? `${value}% off`
+      : calculationType === "fixed_amount"
+        ? `${Math.round(value).toLocaleString("en-US")} CFA off`
+        : promotion.name;
+    return {
+      _id: String(promotion._id),
+      name: promotion.name,
+      description: promotion.description ?? null,
+      imageUrl: promotion.imageUrl ?? null,
+      code: promotion.code ?? null,
+      label,
+      products: ids.map((id: string) => productCardById.get(id)).filter(Boolean),
+    };
+  }).filter((promotion: any) => promotion.products.length > 0);
 
   const page = Math.max(1, Number(req.query.page) || 1);
   const pageSize = Math.min(30, Math.max(1, Number(req.query.pageSize) || 10));
@@ -88,6 +184,9 @@ export async function getPublicStore(req: Request, res: Response): Promise<void>
   res.json({
     data: {
       store,
+      products: storeProducts,
+      collections: storefrontCollections,
+      promotions: storefrontPromotions,
       isFollowing: Boolean(isFollowing),
       reviews: reviews.map((review: any) => ({
         _id: String(review._id),

@@ -111,7 +111,7 @@ export async function getAllCollections(
 ): Promise<void> {
   await connection();
   const targetType = req.query.targetType as string | undefined;
-  const filter: any = {};
+  const filter: any = { storeId: { $exists: false } };
   if (targetType) filter.targetType = targetType;
   const docs = await Collection.find(filter).sort({ order: 1, created_at: -1 });
   res.json({ data: JSON.parse(JSON.stringify(docs)) });
@@ -126,7 +126,7 @@ export async function getResolvedCollections(
   const status = req.query.status as "active" | "inactive" | undefined;
   const resolveRecommendations = req.query.resolveRecommendations === "true";
 
-  const filter: any = {};
+  const filter: any = { storeId: { $exists: false } };
   if (targetType) filter.targetType = targetType;
   if (status) filter.status = status;
 
@@ -264,7 +264,7 @@ export async function createCollection(
     if (invalid) throw new ValidationError({ recommendation: [invalid.error] });
   }
 
-  const existing = await Collection.findOne({ name, targetType });
+  const existing = await Collection.findOne({ name, targetType, storeId: { $exists: false } });
   if (existing)
     throw new AppError(
       `A ${cfg.singular} collection with this name already exists`,
@@ -301,7 +301,7 @@ export async function updateCollection(
     throw new ValidationError({ id: ["Invalid collection ID"] });
   await connection();
 
-  const existing = await Collection.findById(id);
+  const existing = await Collection.findOne({ _id: id, storeId: { $exists: false } });
   if (!existing) throw new AppError("Collection not found", 404);
 
   const body = req.body ?? {};
@@ -355,6 +355,7 @@ export async function updateCollection(
   const conflict = await Collection.findOne({
     name,
     targetType,
+    storeId: { $exists: false },
     _id: { $ne: new mongoose.Types.ObjectId(id) },
   });
   if (conflict)
@@ -394,7 +395,7 @@ export async function getCollectionById(
   if (!mongoose.Types.ObjectId.isValid(id))
     throw new ValidationError({ id: ["Invalid collection ID"] });
   await connection();
-  const doc = await Collection.findById(id).populate("items").lean();
+  const doc = await Collection.findOne({ _id: id, storeId: { $exists: false } }).populate("items").lean();
   if (!doc) throw new AppError("Collection not found", 404);
   res.json({ data: doc });
 }
@@ -407,7 +408,7 @@ export async function deleteCollection(
   if (!mongoose.Types.ObjectId.isValid(id))
     throw new ValidationError({ id: ["Invalid collection ID"] });
   await connection();
-  const doc = await Collection.findByIdAndDelete(id);
+  const doc = await Collection.findOneAndDelete({ _id: id, storeId: { $exists: false } });
   if (!doc) throw new AppError("Collection not found", 404);
   res.json({ success: true });
 }
@@ -420,7 +421,7 @@ export async function deleteCollectionImage(
   if (!mongoose.Types.ObjectId.isValid(id))
     throw new ValidationError({ id: ["Invalid collection ID"] });
   await connection();
-  const doc = await Collection.findById(id);
+  const doc = await Collection.findOne({ _id: id, storeId: { $exists: false } });
   if (!doc) throw new AppError("Collection not found", 404);
   if (!doc.imageUrl) throw new AppError("No image to delete", 404);
   await deleteS3Object(doc.imageUrl);
@@ -448,6 +449,7 @@ export async function fetchAvailableItems(
     });
 
   const filter: any = {};
+  if (targetType === "Collection") filter.storeId = { $exists: false };
   if (search)
     filter.name = {
       $regex: search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
@@ -481,6 +483,7 @@ export async function fetchReferenceOptions(
   if (!cfg) throw new ValidationError({ refType: ["Unknown reference type"] });
 
   const filter: any = {};
+  if (refType === "Collection") filter.storeId = { $exists: false };
   if (search)
     filter.name = {
       $regex: search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),

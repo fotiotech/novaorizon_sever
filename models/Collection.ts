@@ -19,6 +19,9 @@ export interface ICollectionSort {
 }
 
 export interface ICollection {
+  /** Null/absent for platform collections; set for seller storefront collections. */
+  storeId?: Types.ObjectId | null;
+  createdBy?: Types.ObjectId | null;
   name: string;
   description?: string | null;
   imageUrl?: string | null;
@@ -66,6 +69,8 @@ const SortSchema = new Schema(
 
 const CollectionSchema = new Schema<ICollection, CollectionModel>(
   {
+    storeId: { type: Schema.Types.ObjectId, ref: "Store", default: undefined, index: true },
+    createdBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
     name: { type: String, required: true },
     description: { type: String, default: null },
     imageUrl: { type: String, default: null },
@@ -106,7 +111,22 @@ CollectionSchema.pre("save", function (this: ICollection) {
   }
 });
 
-CollectionSchema.index({ targetType: 1, name: 1 }, { unique: true });
+CollectionSchema.index(
+  { targetType: 1, name: 1, storeId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { storeId: null },
+    name: "global_targetType_name_unique",
+  },
+);
+CollectionSchema.index(
+  { storeId: 1, targetType: 1, name: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { storeId: { $type: "objectId" } },
+    name: "store_targetType_name_unique",
+  },
+);
 CollectionSchema.index({ status: 1, targetType: 1, order: 1 });
 CollectionSchema.index({ "rules.attribute": 1 });
 

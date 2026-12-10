@@ -83,6 +83,7 @@ export async function resolveRenderPromotionsForProducts(
     const now = new Date();
     const promotions: any[] = await Promotion.find({
       isActive: true,
+      storeId: { $exists: false },
       startDate: { $lte: now },
       endDate: { $gte: now },
     })

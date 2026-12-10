@@ -12,6 +12,7 @@
     "test:build": "node scripts/verify-build.mjs",
     "migrate:seller-multistore": "tsx scripts/migrate-seller-multistore-index.ts",
     "migrate:store-collection": "tsx scripts/migrate-seller-collection-to-stores.ts",
+    "migrate:storefront-indexes": "tsx scripts/migrate-storefront-content-indexes.ts",
     "typecheck:prod": "tsc -p tsconfig.build.json --noEmit"
   },
   "keywords": [],

@@ -9,6 +9,7 @@ async function main() {
   // 1) Convert every "trending" recommendation collection to a rule
   //    collection on the materialized field.
   const legacy: any[] = await Collection.find({
+    storeId: { $exists: false },
     type: "recommendation",
     recommendationType: "trending",
   } as any);

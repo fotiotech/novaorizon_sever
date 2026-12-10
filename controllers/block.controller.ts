@@ -82,7 +82,7 @@ export async function getSourcePreview(
   await connection();
 
   if (sourceType === "collection") {
-    const doc: any = await Collection.findById(id)
+    const doc: any = await Collection.findOne({ _id: id, storeId: { $exists: false } })
       .select("name imageUrl type targetType status")
       .lean();
     if (!doc) throw new AppError("Not found", 404);
@@ -119,7 +119,7 @@ export async function getSourcePreview(
     return;
   }
   if (sourceType === "promotion") {
-    const doc: any = await Promotion.findById(id)
+    const doc: any = await Promotion.findOne({ _id: id, storeId: { $exists: false } })
       .select(
         "name imageUrl code isActive startDate endDate promotionType.calculationType",
       )
