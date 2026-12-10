@@ -37,13 +37,18 @@ try {
     );
   } else if (!sourceExists) {
     throw new Error(`Source collection '${sourceName}' does not exist.`);
-  } else if (targetExists) {
-    throw new Error(
-      `Destination collection '${targetName}' already exists. No data was changed; inspect both collections before merging.`,
-    );
   } else {
     const source = db.collection(sourceName);
     const sourceCount = await source.countDocuments();
+    const target = targetExists ? db.collection(targetName) : null;
+    const targetCount = target ? await target.countDocuments() : 0;
+
+    if (target && targetCount > 0) {
+      throw new Error(
+        `Destination collection '${targetName}' contains ${targetCount} documents. No data was changed; inspect overlapping IDs before merging.`,
+      );
+    }
+
     const adminStore = await source.findOne(
       { _id: knownAdminStoreId },
       { projection: { ownerUserId: 1 } },
@@ -62,10 +67,39 @@ try {
 
     if (!apply) {
       console.log(
-        `Preflight passed: '${sourceName}' has ${sourceCount} stores, '${targetName}' is absent, and the specified admin-owned store matches. Run again with --apply to rename the collection.`,
+        `Preflight passed: '${sourceName}' has ${sourceCount} stores, '${targetName}' ${target ? "exists but is empty" : "is absent"}, and the specified admin-owned store matches. Run again with --apply to rename the collection.`,
       );
     } else {
-      // MongoDB renames the namespace atomically and retains document IDs and indexes.
+      if (target) {
+        const targetInfo = await db.listCollections({ name: targetName }).next();
+        if (
+          !targetInfo ||
+          targetInfo.type !== "collection"
+        ) {
+          throw new Error(
+            `Destination '${targetName}' is not a plain collection. No data was changed.`,
+          );
+        }
+        const targetOptions = "options" in targetInfo
+          ? targetInfo.options
+          : undefined;
+        if (targetOptions?.capped || targetOptions?.timeseries) {
+          throw new Error(
+            `Destination '${targetName}' has special collection options. No data was changed.`,
+          );
+        }
+
+        // Drop only after a fresh empty check. A concurrent write after this
+        // check makes the rename fail because dropTarget remains false.
+        if ((await target.countDocuments()) !== 0) {
+          throw new Error(
+            `Destination collection '${targetName}' received documents during preflight. No data was changed.`,
+          );
+        }
+        await target.drop();
+      }
+
+      // MongoDB renames the namespace atomically and retains source IDs/indexes.
       await source.rename(targetName, { dropTarget: false });
 
       const renamedCount = await db.collection(targetName).countDocuments();
