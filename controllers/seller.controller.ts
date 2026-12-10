@@ -326,7 +326,15 @@ export async function getMySeller(
   res: Response,
 ): Promise<void> {
   await connection();
-  const seller: any = await Seller.findOne({ ownerUserId: req.user!.id });
+  const requestedId = clean(req.query.storeId ?? req.get("x-seller-store-id"), 40);
+  const filter: Record<string, unknown> = { ownerUserId: req.user!.id };
+  if (requestedId) {
+    if (!mongoose.Types.ObjectId.isValid(requestedId)) {
+      throw new ValidationError({ storeId: ["Invalid store ID."] });
+    }
+    filter._id = new mongoose.Types.ObjectId(requestedId);
+  }
+  const seller: any = await Seller.findOne(filter).sort({ createdAt: 1 });
   // Older store records may still be pending from the manual workflow. Make
   // them active on the owner's next seller portal visit.
   if (seller?.status === "pending") {
@@ -347,15 +355,58 @@ export async function getMySeller(
   res.json({ data: seller });
 }
 
-export async function applyAsSeller(
-  req: Request,
-  res: Response,
-): Promise<void> {
+export async function listMyStores(req: Request, res: Response): Promise<void> {
+  await connection();
+  const stores = await Seller.find({ ownerUserId: req.user!.id })
+    .select("businessName legalName slug email phone status statusNote setupCompletedAt pickupAddress deliveryRegions createdAt updatedAt")
+    .sort({ createdAt: 1 })
+    .lean();
+  res.json({ data: stores });
+}
+
+export async function createMyStore(req: Request, res: Response): Promise<void> {
   await connection();
   if (!["customer", "seller", "admin"].includes(req.user?.role ?? "")) {
-    throw new ForbiddenError("Only customer, seller, and admin accounts can set up a store.");
+    throw new ForbiddenError("Only customer, seller, and admin accounts can create a store.");
   }
-  const userId = new mongoose.Types.ObjectId(req.user!.id);
+  const businessName = clean(req.body?.businessName, 120);
+  if (businessName.length < 2) {
+    throw new ValidationError({ businessName: ["Store name must be at least 2 characters."] });
+  }
+  const owner = await User.findById(req.user!.id).select("role email");
+  if (!owner) throw new AppError("User no longer exists.", 401);
+  const baseSlug = slug(businessName);
+  const seller = await Seller.create({
+    ownerUserId: owner._id,
+    businessName,
+    slug: `${baseSlug}-${randomBytes(3).toString("hex")}`,
+    email: clean(req.body?.email ?? owner.email, 200).toLowerCase(),
+    status: "draft",
+    setupCompletedAt: null,
+    deliveryFee: 0,
+    deliveryRegions: [],
+    estimatedDeliveryDays: 3,
+    statusHistory: [],
+  } as any);
+  await assignSellerRole(req.user!.id, req, res);
+  res.status(201).json({ data: seller.toJSON() });
+}
+
+export async function updateMyStoreDetails(req: Request, res: Response): Promise<void> {
+  await connection();
+  if (!["customer", "seller", "admin"].includes(req.user?.role ?? "")) {
+    throw new ForbiddenError("Only customer, seller, and admin accounts can manage stores.");
+  }
+  const storeId = param(req, "storeId");
+  if (!mongoose.Types.ObjectId.isValid(storeId)) {
+    throw new ValidationError({ storeId: ["Invalid store ID."] });
+  }
+  const seller: any = await Seller.findOne({ _id: storeId, ownerUserId: req.user!.id });
+  if (!seller) throw new AppError("Store not found.", 404);
+  if (seller.status === "suspended") {
+    throw new AppError("This store is suspended. Contact Novaorizon support before changing its account details.", 403);
+  }
+
   const businessName = clean(req.body?.businessName, 120);
   const legalName = clean(req.body?.legalName, 160);
   const phone = clean(req.body?.phone, 40);
@@ -367,121 +418,95 @@ export async function applyAsSeller(
     country: clean(req.body?.pickupAddress?.country, 2).toUpperCase(),
   };
   const deliveryRegions: string[] = Array.isArray(req.body?.deliveryRegions)
-    ? Array.from(new Set<string>(
-      req.body.deliveryRegions
-        .map((v: unknown): string => clean(v, 100))
-        .filter((v: string) => v.length > 0),
-    ))
+    ? Array.from(new Set<string>(req.body.deliveryRegions.map((value: unknown) => clean(value, 100)).filter(Boolean)))
     : [];
   const deliveryFee = Number(req.body?.deliveryFee);
-  const freeDeliveryThreshold =
-    req.body?.freeDeliveryThreshold === "" || req.body?.freeDeliveryThreshold == null
-      ? null
-      : Number(req.body.freeDeliveryThreshold);
+  const freeDeliveryThreshold = req.body?.freeDeliveryThreshold === "" || req.body?.freeDeliveryThreshold == null
+    ? null
+    : Number(req.body.freeDeliveryThreshold);
   const estimatedDeliveryDays = Number(req.body?.estimatedDeliveryDays ?? 3);
-
   const errors: Record<string, string[] | undefined> = {
-    businessName: businessName ? undefined : ["Business name is required."],
-    legalName: legalName ? undefined : ["Legal name is required."],
+    businessName: businessName ? undefined : ["Store name is required."],
+    legalName: legalName ? undefined : ["Legal business name is required."],
     phone: phone ? undefined : ["Phone number is required."],
-    email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? undefined : ["A valid contact email is required."],
+    pickupAddress: pickupAddress.street && pickupAddress.city && pickupAddress.region && pickupAddress.country.length === 2
       ? undefined
-      : ["A valid contact email is required."],
-    pickupAddress:
-      pickupAddress.street && pickupAddress.city && pickupAddress.region && pickupAddress.country.length === 2
-        ? undefined
-        : ["Complete pickup address and two-letter country code are required."],
-    deliveryRegions:
-      deliveryRegions.length > 0 ? undefined : ["Add at least one delivery region."],
-    deliveryFee:
-      Number.isFinite(deliveryFee) && deliveryFee >= 0
-        ? undefined
-        : ["Delivery fee must be zero or greater."],
-    freeDeliveryThreshold:
-      freeDeliveryThreshold === null ||
-      (Number.isFinite(freeDeliveryThreshold) && freeDeliveryThreshold >= 0)
-        ? undefined
-        : ["Free delivery threshold must be zero or greater."],
-    estimatedDeliveryDays:
-      Number.isInteger(estimatedDeliveryDays) && estimatedDeliveryDays >= 1 && estimatedDeliveryDays <= 90
-        ? undefined
-        : ["Estimated delivery days must be between 1 and 90."],
+      : ["Complete pickup address and two-letter country code are required."],
+    deliveryRegions: deliveryRegions.length > 0 ? undefined : ["Add at least one delivery region."],
+    deliveryFee: Number.isFinite(deliveryFee) && deliveryFee >= 0 ? undefined : ["Delivery fee must be zero or greater."],
+    freeDeliveryThreshold: freeDeliveryThreshold === null || (Number.isFinite(freeDeliveryThreshold) && freeDeliveryThreshold >= 0)
+      ? undefined
+      : ["Free delivery threshold must be zero or greater."],
+    estimatedDeliveryDays: Number.isInteger(estimatedDeliveryDays) && estimatedDeliveryDays >= 1 && estimatedDeliveryDays <= 90
+      ? undefined
+      : ["Estimated delivery days must be between 1 and 90."],
   };
   if (Object.values(errors).some(Boolean)) throw new ValidationError(errors);
 
-  const existing = await Seller.findOne({ ownerUserId: userId });
-  if (existing?.status === "suspended") {
-    throw new AppError("This store is suspended. Contact Novaorizon support before changing its account details.", 403);
-  }
-  if (existing && !["rejected"].includes(existing.status)) {
-    if (existing.status === "pending") {
-      existing.status = "approved";
-      existing.statusNote = null;
-      existing.statusHistory = existing.statusHistory ?? [];
-      existing.statusHistory.push({
-        status: "approved",
-        changedBy: userId,
-        at: new Date(),
-        note: "Legacy store activated automatically.",
-      });
-      await existing.save();
-    }
-    if (existing.status === "approved") {
-      await assignSellerRole(userId, req, res);
-    }
-    res.status(200).json({ data: existing.toJSON() });
-    return;
-  }
+  const owner: any = await User.findById(req.user!.id).select("role email isVerified");
+  if (!owner) throw new AppError("User no longer exists.", 401);
+  seller.businessName = businessName;
+  seller.legalName = legalName;
+  seller.phone = phone;
+  seller.email = email;
+  seller.website = clean(req.body?.website, 300) || null;
+  seller.registrationNumber = clean(req.body?.registrationNumber, 100) || null;
+  seller.pickupAddress = pickupAddress;
+  seller.deliveryFee = deliveryFee;
+  seller.freeDeliveryThreshold = freeDeliveryThreshold;
+  seller.deliveryRegions = deliveryRegions;
+  seller.estimatedDeliveryDays = estimatedDeliveryDays;
+  seller.deliveryInstructions = clean(req.body?.deliveryInstructions, 1000) || null;
+  seller.setupCompletedAt = new Date();
+  seller.statusNote = null;
+  seller.slug = `${slug(businessName)}-${String(seller._id).slice(-6)}`;
 
-  const values = {
-    businessName,
-    legalName,
-    phone,
-    email,
-    website: clean(req.body?.website, 300) || null,
-    registrationNumber: clean(req.body?.registrationNumber, 100) || null,
-    pickupAddress,
-    deliveryFee,
-    freeDeliveryThreshold,
-    deliveryRegions,
-    estimatedDeliveryDays,
-    deliveryInstructions: clean(req.body?.deliveryInstructions, 1000) || null,
-    status: "approved" as const,
-    statusNote: null,
-    reviewedBy: null,
-    reviewedAt: null,
-    submittedAt: new Date(),
-  };
-
-  if (existing) {
-    Object.assign(existing, values);
-    existing.slug = `${slug(businessName)}-${String(existing._id).slice(-6)}`;
-    existing.statusHistory = existing.statusHistory ?? [];
-    existing.statusHistory.push({
+  if (owner.isVerified || owner.role === "admin") {
+    seller.status = "approved";
+    seller.statusHistory = seller.statusHistory ?? [];
+    seller.statusHistory.push({
       status: "approved",
-      changedBy: userId,
+      changedBy: new mongoose.Types.ObjectId(req.user!.id),
       at: new Date(),
       note: "Store activated automatically after setup validation.",
     });
-    await existing.save();
-    await assignSellerRole(userId, req, res);
-    res.status(200).json({ data: existing.toJSON() });
-    return;
+  } else {
+    seller.status = "draft";
   }
+  await seller.save();
+  await assignSellerRole(req.user!.id, req, res);
+  res.json({ data: seller.toJSON() });
+}
 
-  const seller = await Seller.create({
-    ownerUserId: userId,
-    ...values,
-    statusHistory: [{
-      status: "approved",
-      changedBy: userId,
-      at: new Date(),
-      note: "Store activated automatically after setup validation.",
-    }],
-    slug: `${slug(businessName)}-${randomBytes(3).toString("hex")}`,
-  });
-  await assignSellerRole(userId, req, res);
-  res.status(201).json({ data: seller.toJSON() });
+export async function applyAsSeller(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  await connection();
+  if (!["customer", "seller", "admin"].includes(req.user?.role ?? "")) {
+    throw new ForbiddenError("Only customer, seller, and admin accounts can set up a store.");
+  }
+  const requestedId = clean(req.body?.storeId ?? req.get("x-seller-store-id"), 40);
+  let seller: any = null;
+  if (requestedId) {
+    if (!mongoose.Types.ObjectId.isValid(requestedId)) throw new ValidationError({ storeId: ["Invalid store ID."] });
+    seller = await Seller.findOne({ _id: requestedId, ownerUserId: req.user!.id }).select("_id businessName");
+  } else {
+    seller = await Seller.findOne({ ownerUserId: req.user!.id }).sort({ createdAt: 1 }).select("_id businessName");
+  }
+  if (!seller) {
+    const businessName = clean(req.body?.businessName, 120) || "My Store";
+    seller = await Seller.create({
+      ownerUserId: req.user!.id,
+      businessName,
+      slug: `${slug(businessName)}-${randomBytes(3).toString("hex")}`,
+      email: clean(req.body?.email ?? req.user?.email, 200).toLowerCase(),
+      status: "draft",
+    } as any);
+  }
+  req.params.storeId = String(seller._id);
+  await updateMyStoreDetails(req, res);
 }
 
 /* ----------------------- seller listings ----------------------- */

@@ -31,6 +31,10 @@ export const SignupSchema = z.object({
   password: strongPassword,
 });
 
+export const SellerSignupSchema = SignupSchema.extend({
+  businessName: z.string().trim().min(2).max(120),
+});
+
 export const SigninSchema = z.object({
   email: emailField,
   password: z.string().min(1, { message: "Password is required." }),

@@ -1,11 +1,13 @@
 import { Router } from "express";
 import {
   applyAsSeller,
+  createMyStore,
   cancelAdminSellerFulfillment,
   createBrandRequest,
   createCatalogProduct,
   createListing,
   getMySeller,
+  listMyStores,
   getAdminSellerStore,
   getSellerCatalogSchema,
   listBrandRequests,
@@ -16,6 +18,7 @@ import {
   lookupCatalogBarcode,
   reviewBrandRequest,
   updateMyListing,
+  updateMyStoreDetails,
   updateAdminSellerStatus,
   updateMySellerOrder,
 } from "../controllers/seller.controller.js";
@@ -38,6 +41,9 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 export const sellerRouter = Router();
 
 sellerRouter.get("/me", requireUser, asyncHandler(getMySeller));
+sellerRouter.get("/me/stores", requireUser, asyncHandler(listMyStores));
+sellerRouter.post("/me/stores", requireUser, asyncHandler(createMyStore));
+sellerRouter.patch("/me/stores/:storeId", requireUser, asyncHandler(updateMyStoreDetails));
 sellerRouter.post("/apply", requireUser, asyncHandler(applyAsSeller));
 sellerRouter.get("/me/payout-details", requireSellerStoreMember, asyncHandler(getMySellerPayoutDetails));
 sellerRouter.patch("/me/payout-details", requireSellerStoreMember, asyncHandler(updateMySellerPayoutDetails));

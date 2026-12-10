@@ -1,6 +1,6 @@
 import mongoose, { Schema, Types, Model, HydratedDocument } from "mongoose";
 
-export type SellerStatus = "pending" | "approved" | "rejected" | "suspended";
+export type SellerStatus = "draft" | "pending" | "approved" | "rejected" | "suspended";
 
 export interface ISellerStatusEvent {
   status: "approved" | "suspended";
@@ -43,6 +43,7 @@ export interface ISeller {
   estimatedDeliveryDays: number;
   deliveryInstructions?: string | null;
   status: SellerStatus;
+  setupCompletedAt?: Date | null;
   statusNote?: string | null;
   statusHistory: ISellerStatusEvent[];
   commissionRateBps: number;
@@ -62,14 +63,13 @@ const SellerSchema = new Schema<ISeller, SellerModel>(
       type: Schema.Types.ObjectId,
       ref: "User",
       required: true,
-      unique: true,
       index: true,
     },
     businessName: { type: String, required: true, trim: true, maxlength: 120 },
-    legalName: { type: String, required: true, trim: true, maxlength: 160 },
+    legalName: { type: String, default: "", trim: true, maxlength: 160 },
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
     email: { type: String, required: true, lowercase: true, trim: true },
-    phone: { type: String, required: true, trim: true, maxlength: 40 },
+    phone: { type: String, default: "", trim: true, maxlength: 40 },
     payoutDetails: {
       beneficiaryName: { type: String, trim: true, maxlength: 160 },
       phone: { type: String, trim: true, maxlength: 20 },
@@ -82,10 +82,10 @@ const SellerSchema = new Schema<ISeller, SellerModel>(
     website: { type: String, default: null, trim: true, maxlength: 300 },
     registrationNumber: { type: String, default: null, trim: true, maxlength: 100 },
     pickupAddress: {
-      street: { type: String, required: true, trim: true, maxlength: 240 },
-      city: { type: String, required: true, trim: true, maxlength: 100 },
-      region: { type: String, required: true, trim: true, maxlength: 100 },
-      country: { type: String, required: true, trim: true, uppercase: true, maxlength: 2 },
+      street: { type: String, default: "", trim: true, maxlength: 240 },
+      city: { type: String, default: "", trim: true, maxlength: 100 },
+      region: { type: String, default: "", trim: true, maxlength: 100 },
+      country: { type: String, default: "", trim: true, uppercase: true, maxlength: 2 },
     },
     deliveryFee: { type: Number, required: true, min: 0, default: 0 },
     freeDeliveryThreshold: { type: Number, default: null, min: 0 },
@@ -94,12 +94,13 @@ const SellerSchema = new Schema<ISeller, SellerModel>(
     deliveryInstructions: { type: String, default: null, trim: true, maxlength: 1000 },
     status: {
       type: String,
-      enum: ["pending", "approved", "rejected", "suspended"],
+      enum: ["draft", "pending", "approved", "rejected", "suspended"],
       // Store setup is validated before the seller record is created, so new
       // stores are active immediately. `pending` remains for legacy records.
-      default: "approved",
+      default: "draft",
       index: true,
     },
+    setupCompletedAt: { type: Date, default: null },
     statusNote: { type: String, default: null, trim: true, maxlength: 1000 },
     statusHistory: {
       type: [

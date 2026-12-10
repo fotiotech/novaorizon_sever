@@ -2,15 +2,19 @@ import type { Request, Response } from "express";
 import crypto from "node:crypto";
 import User from "../models/User.js";
 import Customer from "../models/Customer.js";
+import Seller from "../models/Seller.js";
 import { connection } from "../config/db.js";
 import { env } from "../config/env.js";
 import {
   AppError,
-  ForbiddenError,
   UnauthorizedError,
   ValidationError,
 } from "../middleware/error.middleware.js";
-import { SigninSchema, SignupSchema } from "../schemas/auth.schema.js";
+import {
+  SellerSignupSchema,
+  SigninSchema,
+  SignupSchema,
+} from "../schemas/auth.schema.js";
 import { sendEmail } from "../utils/messaging/providers.js";
 import { signToken } from "../utils/jwt.js";
 import { consumeRateLimit, getClientIp } from "../utils/rate-limit.js";
@@ -104,72 +108,70 @@ export async function me(req: Request, res: Response): Promise<void> {
 
 /* ------------------------ Unified signup -------------------------------- */
 
-const VALID_ROLES: AppRole[] = ["customer", "seller", "support", "admin"];
-
 export async function signup(req: Request, res: Response): Promise<void> {
-  // 1. Validate body
-  const parsed = SignupSchema.safeParse(req.body);
-  if (!parsed.success) {
-    throw new ValidationError(parsed.error.flatten().fieldErrors as any);
-  }
-  const { name, email, password } = parsed.data;
+  const audience = resolveAudience(req);
+  const isSellerSignup = audience === "admin";
 
-  // 2. Resolve requested role (defaults to customer)
-  const requestedRole = String(req.body?.role ?? "customer").toLowerCase();
-  if (!VALID_ROLES.includes(requestedRole as AppRole)) {
-    throw new ValidationError({ role: [`Invalid role: ${requestedRole}`] });
-  }
-  const role = requestedRole as AppRole;
-  const isStaffRole = role !== "customer";
-
-  // 3. Authorization gate
-  //    Public path: only customers
-  //    Staff path: admin JWT required
-  if (isStaffRole) {
-    if (!req.user) throw new UnauthorizedError();
-    if (req.user.role !== "admin") {
-      throw new ForbiddenError("Only admins can create staff accounts.");
-    }
-  }
-
-  // 4. Rate limit
-  //    - Unauthenticated customer signup: 5 / hour / IP
-  //    - Admin staff signup: 30 / hour / admin
-  const ip = getClientIp(req as any);
-  const rateKey = isStaffRole
-    ? `signup:staff:${req.user!.id}`
-    : `signup:customer:${ip}`;
-  const rateLimit = isStaffRole ? 30 : 5;
-  const limit = consumeRateLimit(rateKey, rateLimit, 60 * 60 * 1000);
-  if (!limit.ok) {
+  if (req.user) {
     throw new AppError(
-      isStaffRole
-        ? "Too many staff accounts created. Try again later."
-        : "Too many registration attempts. Try again later.",
-      429,
+      "You already have an account. Sign in and create a store from your workspace.",
+      409,
     );
+  }
+
+  // The storefront creates customers; the admin portal and admin app create
+  // sellers. Role is inferred from the app audience, never selected by the user.
+  let name: string;
+  let email: string;
+  let password: string;
+  let businessName: string | undefined;
+  if (isSellerSignup) {
+    const parsed = SellerSignupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError(parsed.error.flatten().fieldErrors as any);
+    }
+    ({ name, email, password, businessName } = parsed.data);
+  } else {
+    const parsed = SignupSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new ValidationError(parsed.error.flatten().fieldErrors as any);
+    }
+    ({ name, email, password } = parsed.data);
+  }
+  const role: AppRole = isSellerSignup ? "seller" : "customer";
+
+  // 5 registrations per hour per IP for either public signup flow.
+  const ip = getClientIp(req as any);
+  const limit = consumeRateLimit(
+    `signup:${role}:${ip}`,
+    5,
+    60 * 60 * 1000,
+  );
+  if (!limit.ok) {
+    throw new AppError("Too many registration attempts. Try again later.", 429);
   }
 
   await connection();
 
-  // 5. Duplicate check (single roundtrip)
   const existing = await User.findOne({ email }).select("_id").lean();
-  if (existing) throw new AppError("Email is already registered.", 409);
+  if (existing) {
+    throw new AppError(
+      isSellerSignup
+        ? "Email is already registered. Sign in to add a store."
+        : "Email is already registered.",
+      409,
+    );
+  }
 
-  // 6. Create user
-  //    - customer: requires email verification, auto-login
-  //    - staff: pre-verified (admin is vouching), no auto-login
   const verificationToken = crypto.randomBytes(32).toString("hex");
-  const tokenExpiry = new Date(
-    Date.now() + (isStaffRole ? 3_600_000 : 24 * 3_600_000),
-  );
+  const tokenExpiry = new Date(Date.now() + 24 * 3_600_000);
 
   const user = await new User({
     name,
     email,
     password,
-    isVerified: isStaffRole,
-    emailVerified: isStaffRole ? new Date() : null,
+    isVerified: false,
+    emailVerified: null,
     status: "active",
     verificationToken,
     tokenExpiry,
@@ -177,8 +179,36 @@ export async function signup(req: Request, res: Response): Promise<void> {
     profileCompleted: false,
   }).save();
 
-  // Keep the customer directory in sync with the new account.
-  if (!isStaffRole) {
+  let store: any;
+  if (isSellerSignup && businessName) {
+    try {
+      const storeSlug =
+        businessName
+          .normalize("NFKD")
+          .replace(/\p{M}/gu, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "")
+          .slice(0, 70) || "store";
+      store = await Seller.create({
+        ownerUserId: user._id,
+        businessName,
+        slug: `${storeSlug}-${crypto.randomBytes(3).toString("hex")}`,
+        email,
+        status: "draft",
+        setupCompletedAt: null,
+        deliveryFee: 0,
+        deliveryRegions: [],
+        estimatedDeliveryDays: 3,
+        statusHistory: [],
+      } as any);
+    } catch (error) {
+      await User.deleteOne({ _id: user._id });
+      throw error;
+    }
+  }
+
+  if (!isSellerSignup) {
     const parts = name.split(/\s+/).filter(Boolean);
     try {
       await Customer.updateOne(
@@ -200,45 +230,26 @@ export async function signup(req: Request, res: Response): Promise<void> {
     }
   }
 
-  // 7. Branch response
-  if (isStaffRole) {
-    // Staff: do NOT auto-login. The staff member signs in separately.
-    res.status(201).json({
-      success: true,
-      message: `Account created. The user can now log in as ${role}.`,
-      data: {
-        id: user._id.toString(),
-        email: user.email,
-        role: user.role,
-      },
-    });
-    return;
-  }
-
-  // Customer: send verification email, auto-login
-  const verificationUrl = `${env.frontendUrl.replace(/\/$/, "")}/verify?token=${verificationToken}`;
+  const verificationBase = isSellerSignup ? env.adminUrl : env.frontendUrl;
+  const verificationPath = isSellerSignup ? "/auth/verify" : "/verify";
+  const verificationUrl = `${verificationBase.replace(/\/$/, "")}${verificationPath}?token=${verificationToken}`;
   try {
     await sendEmail({
       to: email,
-      subject: "Verify your Novaorizon email",
-      html: `
-        <div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto">
-          <h2>Welcome to Novaorizon</h2>
-          <p>Confirm your email address to finish setting up your account.</p>
-          <p><a href="${verificationUrl}" style="display:inline-block;padding:12px 18px;background:#111;color:#fff;border-radius:8px;text-decoration:none">Verify email</a></p>
-          <p style="color:#666;font-size:12px">This link expires in 24 hours. If you did not create an account, ignore this email.</p>
-        </div>
-      `,
+      subject: isSellerSignup
+        ? "Verify your Novaorizon seller account"
+        : "Verify your Novaorizon email",
+      html: `<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto"><h2>Welcome to Novaorizon</h2><p>Confirm your email address to finish setting up your ${isSellerSignup ? "seller account" : "account"}.</p><p><a href="${verificationUrl}" style="display:inline-block;padding:12px 18px;background:#111;color:#fff;border-radius:8px;text-decoration:none">Verify email</a></p><p style="color:#666;font-size:12px">This link expires in 24 hours. If you did not create this account, ignore this email.</p></div>`,
       text: `Verify your email: ${verificationUrl}`,
     });
   } catch (error) {
-    console.error("[signup] verification email failed", error);
+    console.error(`[signup:${role}] verification email failed`, error);
   }
 
   const token = signToken(
     {
       sub: user._id.toString(),
-      role: "customer",
+      role,
       email: user.email,
       name: user.name ?? null,
       image: user.image ?? null,
@@ -246,20 +257,22 @@ export async function signup(req: Request, res: Response): Promise<void> {
     env.jwtExpiresIn as Parameters<typeof signToken>[1],
   );
 
-  res.cookie(sessionCookieName("client"), token, cookieOptions());
+  res.cookie(sessionCookieName(audience), token, cookieOptions());
   res.status(201).json({
     success: true,
-    message:
-      "Account created. Check your email to verify your address; you can browse now.",
+    message: isSellerSignup
+      ? "Account created. Complete your store details and verify your email to start selling."
+      : "Account created. Check your email to verify your address; you can browse now.",
     data: {
       token,
       user: {
         id: user._id.toString(),
         name: user.name ?? null,
         email: user.email,
-        role: "customer",
+        role,
         image: user.image ?? null,
       },
+      ...(store ? { store: store.toJSON(), verificationPending: true } : {}),
     },
   });
 }

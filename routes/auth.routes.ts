@@ -19,9 +19,9 @@ authRouter.post("/reset-password", asyncHandler(resetPassword));
 authRouter.post("/verify-email", asyncHandler(verifyEmail));
 authRouter.post("/resend-verification", asyncHandler(resendVerification));
 
-/* ------------- Unified signup (auth-aware) ---------------------- */
-// No role → public customer signup (rate-limited, email verify)
-// role=staff → requires admin JWT (rate-limited, pre-verified)
+/* ------------- Unified signup (audience determines role) -------- */
+// Client audience creates customers; admin audience creates sellers and
+// their first draft store. No role-selection field is accepted.
 authRouter.post("/signup", optionalUser, asyncHandler(signup));
 
 /* ----------------------- Authenticated -------------------------- */

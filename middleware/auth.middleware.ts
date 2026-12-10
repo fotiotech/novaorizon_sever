@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { verifyToken } from "../utils/jwt.js";
-import { ForbiddenError, UnauthorizedError } from "./error.middleware.js";
+import { AppError, ForbiddenError, UnauthorizedError } from "./error.middleware.js";
 import { readSessionToken, resolveAudience } from "../utils/auth-cookies.js";
 import Seller from "../models/Seller.js";
 import User from "../models/User.js";
@@ -42,7 +42,7 @@ export function requireUser(
  * (401) — that's a real bug worth surfacing.
  *
  * Use on endpoints where the response varies based on auth state
- * (e.g. `/auth/signup` — customer OR staff path).
+ * (e.g. `/auth/signup` — public signup selected by app audience).
  */
 export function optionalUser(
   req: Request,
@@ -129,12 +129,36 @@ function requireSellerStoreAccess(allowSuspended: boolean) {
       if (err) return next(err);
       void (async () => {
         await connection();
-        const seller = await Seller.findOne({
-          ownerUserId: req.user!.id,
-          status: allowSuspended ? { $in: ["approved", "suspended"] } : "approved",
+        const statusFilter: any = allowSuspended ? { $in: ["approved", "suspended"] } : "approved";
+        const requestedStoreId = String(req.headers["x-seller-store-id"] ?? "").trim();
+        let seller: any;
+        if (requestedStoreId) {
+          if (!/^[a-f\d]{24}$/i.test(requestedStoreId)) {
+            next(new AppError("The selected store is invalid.", 400));
+            return;
+          }
+          seller = await Seller.findOne({
+            _id: requestedStoreId,
+            ownerUserId: req.user!.id,
+            status: statusFilter,
+          })
+            .select("_id ownerUserId status")
+            .lean();
+        } else {
+          const stores = await Seller.find({
+            ownerUserId: req.user!.id,
+            status: statusFilter,
         })
           .select("_id ownerUserId status")
+            .sort({ createdAt: 1 })
+            .limit(2)
           .lean();
+          if (stores.length > 1) {
+            next(new AppError("Select a store before accessing seller data.", 409));
+            return;
+          }
+          seller = stores[0];
+        }
         if (!seller) {
           next(new ForbiddenError("An active seller account is required."));
           return;

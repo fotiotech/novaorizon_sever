@@ -64,6 +64,19 @@ a reason and is recorded in the store's status history. A suspended store's
 offers are hidden and it cannot accept new listings or orders, while existing
 fulfillments remain available to the seller and admins.
 
+One account can own multiple stores. The admin portal and admin app use the
+single `POST /api/auth/signup` endpoint to create a seller account and its
+initial draft store; signup role is inferred from the
+`x-auth-audience: admin` header. The storefront uses the same endpoint with
+`x-auth-audience: client` to create customer accounts. Sellers complete store
+details after signup; a store becomes active after its details are complete
+and the account email is verified. Before enabling multi-store creation on an
+existing database, remove the legacy unique owner index once:
+
+```powershell
+pnpm migrate:seller-multistore
+```
+
 Seller COD fulfillments default to a 24-hour confirmation window. Set
 `SELLER_CONFIRMATION_TIMEOUT_HOURS` to a value from 1 to 168 to change it. The
 long-running `server/server.ts` process expires overdue confirmations every

@@ -13,7 +13,7 @@ export interface AuthUser {
 export interface SellerContext {
   id: string;
   ownerUserId: string;
-  status: "pending" | "approved" | "rejected" | "suspended";
+  status: "draft" | "pending" | "approved" | "rejected" | "suspended";
 }
 
 /**

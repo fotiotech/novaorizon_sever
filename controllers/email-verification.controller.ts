@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import crypto from "node:crypto";
 import { sendEmail } from "../utils/messaging/providers.js";
 import User from "../models/User.js";
+import Seller from "../models/Seller.js";
 import { connection } from "../config/db.js";
 import { env } from "../config/env.js";
 import { ValidationError } from "../middleware/error.middleware.js";
@@ -37,6 +38,23 @@ export async function verifyEmail(req: Request, res: Response): Promise<void> {
       $unset: { verificationToken: "", tokenExpiry: "" },
     },
   );
+
+  if (user.role === "seller" || user.role === "admin") {
+    await Seller.updateMany(
+      { ownerUserId: user._id, status: "draft", setupCompletedAt: { $ne: null } },
+      {
+        $set: { status: "approved", statusNote: null },
+        $push: {
+          statusHistory: {
+            status: "approved",
+            changedBy: user._id,
+            at: new Date(),
+            note: "Store activated after setup completion and email verification.",
+          },
+        },
+      },
+    );
+  }
 
   res.json({ success: true, message: "Email verified." });
 }
