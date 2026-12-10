@@ -326,6 +326,9 @@ export async function getMySeller(
   res: Response,
 ): Promise<void> {
   await connection();
+  if (!req.user || !["customer", "seller"].includes(req.user.role)) {
+    throw new ForbiddenError("Use a seller account to access store details.");
+  }
   const requestedId = clean(req.query.storeId ?? req.get("x-seller-store-id"), 40);
   const filter: Record<string, unknown> = { ownerUserId: req.user!.id };
   if (requestedId) {
@@ -357,6 +360,9 @@ export async function getMySeller(
 
 export async function listMyStores(req: Request, res: Response): Promise<void> {
   await connection();
+  if (!req.user || !["customer", "seller"].includes(req.user.role)) {
+    throw new ForbiddenError("Use a seller account to access your stores.");
+  }
   const stores = await Seller.find({ ownerUserId: req.user!.id })
     .select("businessName legalName slug email phone status statusNote setupCompletedAt pickupAddress deliveryRegions createdAt updatedAt")
     .sort({ createdAt: 1 })
@@ -366,8 +372,8 @@ export async function listMyStores(req: Request, res: Response): Promise<void> {
 
 export async function createMyStore(req: Request, res: Response): Promise<void> {
   await connection();
-  if (!["customer", "seller", "admin"].includes(req.user?.role ?? "")) {
-    throw new ForbiddenError("Only customer, seller, and admin accounts can create a store.");
+  if (!["customer", "seller"].includes(req.user?.role ?? "")) {
+    throw new ForbiddenError("Use a seller account to create a store.");
   }
   const businessName = clean(req.body?.businessName, 120);
   if (businessName.length < 2) {
@@ -394,8 +400,8 @@ export async function createMyStore(req: Request, res: Response): Promise<void> 
 
 export async function updateMyStoreDetails(req: Request, res: Response): Promise<void> {
   await connection();
-  if (!["customer", "seller", "admin"].includes(req.user?.role ?? "")) {
-    throw new ForbiddenError("Only customer, seller, and admin accounts can manage stores.");
+  if (!["customer", "seller"].includes(req.user?.role ?? "")) {
+    throw new ForbiddenError("Use a seller account to manage stores.");
   }
   const storeId = param(req, "storeId");
   if (!mongoose.Types.ObjectId.isValid(storeId)) {
@@ -462,7 +468,7 @@ export async function updateMyStoreDetails(req: Request, res: Response): Promise
   seller.statusNote = null;
   seller.slug = `${slug(businessName)}-${String(seller._id).slice(-6)}`;
 
-  if (owner.isVerified || owner.role === "admin") {
+  if (owner.isVerified) {
     seller.status = "approved";
     seller.statusHistory = seller.statusHistory ?? [];
     seller.statusHistory.push({
@@ -484,8 +490,8 @@ export async function applyAsSeller(
   res: Response,
 ): Promise<void> {
   await connection();
-  if (!["customer", "seller", "admin"].includes(req.user?.role ?? "")) {
-    throw new ForbiddenError("Only customer, seller, and admin accounts can set up a store.");
+  if (!["customer", "seller"].includes(req.user?.role ?? "")) {
+    throw new ForbiddenError("Use a seller account to set up a store.");
   }
   const requestedId = clean(req.body?.storeId ?? req.get("x-seller-store-id"), 40);
   let seller: any = null;
@@ -1197,6 +1203,9 @@ export async function getAdminSellerStore(req: Request, res: Response): Promise<
   if (!mongoose.Types.ObjectId.isValid(id)) throw new AppError("Store not found.", 404);
   const seller: any = await Seller.findById(id)
     .populate("ownerUserId", "name email")
+    .populate("ownerHistory.fromUserId", "name email")
+    .populate("ownerHistory.toUserId", "name email")
+    .populate("ownerHistory.changedBy", "name email")
     .populate("statusHistory.changedBy", "name email")
     .lean();
   if (!seller) throw new AppError("Store not found.", 404);
@@ -1234,6 +1243,43 @@ export async function getAdminSellerStore(req: Request, res: Response): Promise<
     };
   }).filter(Boolean);
   res.json({ data: { seller, listings, orders: sellerOrders, payoutBatches } });
+}
+
+export async function transferAdminSellerStoreOwner(req: Request, res: Response): Promise<void> {
+  await connection();
+  const id = param(req, "sellerId");
+  const email = clean(req.body?.email, 200).toLowerCase();
+  if (!mongoose.Types.ObjectId.isValid(id)) throw new AppError("Store not found.", 404);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new ValidationError({ email: ["Enter the email address of an existing seller account."] });
+  }
+  const [store, nextOwner] = await Promise.all([
+    Seller.findById(id),
+    User.findOne({ email }).select("_id name email role"),
+  ]);
+  if (!store) throw new AppError("Store not found.", 404);
+  if (!nextOwner || nextOwner.role !== "seller") {
+    throw new ValidationError({ email: ["No seller account was found for this email."] });
+  }
+  if (String(store.ownerUserId) === String(nextOwner._id)) {
+    throw new AppError("This seller already owns the store.", 409);
+  }
+  store.ownerHistory = store.ownerHistory ?? [];
+  store.ownerHistory.push({
+    fromUserId: store.ownerUserId,
+    toUserId: nextOwner._id,
+    changedBy: new mongoose.Types.ObjectId(req.user!.id),
+    at: new Date(),
+  });
+  store.ownerUserId = nextOwner._id;
+  await store.save();
+  const updated = await Seller.findById(store._id)
+    .populate("ownerUserId", "name email")
+    .populate("ownerHistory.fromUserId", "name email")
+    .populate("ownerHistory.toUserId", "name email")
+    .populate("ownerHistory.changedBy", "name email")
+    .lean();
+  res.json({ data: updated });
 }
 
 export async function updateAdminSellerStatus(req: Request, res: Response): Promise<void> {

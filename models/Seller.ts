@@ -9,6 +9,13 @@ export interface ISellerStatusEvent {
   note: string;
 }
 
+export interface ISellerOwnerEvent {
+  fromUserId: Types.ObjectId;
+  toUserId: Types.ObjectId;
+  changedBy: Types.ObjectId;
+  at: Date;
+}
+
 export type SellerPayoutOperator =
   | "CM_MTNMOBILEMONEY"
   | "CM_ORANGEMONEY"
@@ -46,6 +53,7 @@ export interface ISeller {
   setupCompletedAt?: Date | null;
   statusNote?: string | null;
   statusHistory: ISellerStatusEvent[];
+  ownerHistory: ISellerOwnerEvent[];
   commissionRateBps: number;
   reviewedBy?: Types.ObjectId | null;
   reviewedAt?: Date | null;
@@ -110,6 +118,20 @@ const SellerSchema = new Schema<ISeller, SellerModel>(
             changedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
             at: { type: Date, required: true, default: Date.now },
             note: { type: String, required: true, trim: true, maxlength: 1000 },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    ownerHistory: {
+      type: [
+        new Schema<ISellerOwnerEvent>(
+          {
+            fromUserId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+            toUserId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+            changedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
+            at: { type: Date, required: true, default: Date.now },
           },
           { _id: false },
         ),

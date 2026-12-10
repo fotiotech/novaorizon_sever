@@ -20,6 +20,7 @@ import {
   updateMyListing,
   updateMyStoreDetails,
   updateAdminSellerStatus,
+  transferAdminSellerStoreOwner,
   updateMySellerOrder,
 } from "../controllers/seller.controller.js";
 import {
@@ -34,17 +35,17 @@ import {
   requireAdmin,
   requireActiveSeller,
   requireSellerStoreMember,
-  requireUser,
+  requireStoreAccount,
 } from "../middleware/auth.middleware.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
 export const sellerRouter = Router();
 
-sellerRouter.get("/me", requireUser, asyncHandler(getMySeller));
-sellerRouter.get("/me/stores", requireUser, asyncHandler(listMyStores));
-sellerRouter.post("/me/stores", requireUser, asyncHandler(createMyStore));
-sellerRouter.patch("/me/stores/:storeId", requireUser, asyncHandler(updateMyStoreDetails));
-sellerRouter.post("/apply", requireUser, asyncHandler(applyAsSeller));
+sellerRouter.get("/me", requireStoreAccount, asyncHandler(getMySeller));
+sellerRouter.get("/me/stores", requireStoreAccount, asyncHandler(listMyStores));
+sellerRouter.post("/me/stores", requireStoreAccount, asyncHandler(createMyStore));
+sellerRouter.patch("/me/stores/:storeId", requireStoreAccount, asyncHandler(updateMyStoreDetails));
+sellerRouter.post("/apply", requireStoreAccount, asyncHandler(applyAsSeller));
 sellerRouter.get("/me/payout-details", requireSellerStoreMember, asyncHandler(getMySellerPayoutDetails));
 sellerRouter.patch("/me/payout-details", requireSellerStoreMember, asyncHandler(updateMySellerPayoutDetails));
 sellerRouter.get("/me/payout-batches", requireSellerStoreMember, asyncHandler(getMySellerPayoutBatches));
@@ -62,6 +63,7 @@ sellerRouter.patch("/me/orders/:orderNumber/fulfillment", requireSellerStoreMemb
 
 sellerRouter.get("/admin/stores", requireAdmin, asyncHandler(listAdminSellerStores));
 sellerRouter.get("/admin/stores/:sellerId", requireAdmin, asyncHandler(getAdminSellerStore));
+sellerRouter.patch("/admin/stores/:sellerId/owner", requireAdmin, asyncHandler(transferAdminSellerStoreOwner));
 sellerRouter.patch("/admin/stores/:sellerId/status", requireAdmin, asyncHandler(updateAdminSellerStatus));
 sellerRouter.patch("/admin/stores/:sellerId/orders/:orderNumber/cancel", requireAdmin, asyncHandler(cancelAdminSellerFulfillment));
 sellerRouter.get("/admin/stores/:sellerId/payout-batches", requireAdmin, asyncHandler(getAdminSellerPayoutBatches));

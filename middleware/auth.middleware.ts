@@ -112,9 +112,23 @@ export function requireSeller(
 ): void {
   requireUser(req, res, (err) => {
     if (err) return next(err);
-    const role = req.user?.role;
-    if (role !== "seller" && role !== "admin")
+    if (req.user?.role !== "seller")
       return next(new ForbiddenError());
+    next();
+  });
+}
+
+/** Seller setup is available to customers and sellers, never platform admins. */
+export function requireStoreAccount(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  requireUser(req, res, (err) => {
+    if (err) return next(err);
+    if (req.user?.role !== "seller" && req.user?.role !== "customer") {
+      return next(new ForbiddenError("Use a seller account to manage a store."));
+    }
     next();
   });
 }
@@ -128,6 +142,10 @@ function requireSellerStoreAccess(allowSuspended: boolean) {
     requireUser(req, res, (err) => {
       if (err) return next(err);
       void (async () => {
+        if (req.user?.role !== "seller" && req.user?.role !== "customer") {
+          next(new ForbiddenError("Use a seller account to manage a store."));
+          return;
+        }
         await connection();
         const statusFilter: any = allowSuspended ? { $in: ["approved", "suspended"] } : "approved";
         const requestedStoreId = String(req.headers["x-seller-store-id"] ?? "").trim();
@@ -173,7 +191,7 @@ function requireSellerStoreAccess(allowSuspended: boolean) {
           }
           if (account?.role === "seller") req.user.role = "seller";
         }
-        if (req.user?.role !== "seller" && req.user?.role !== "admin") {
+        if (req.user?.role !== "seller") {
           next(new ForbiddenError());
           return;
         }
