@@ -1,6 +1,7 @@
 import mongoose, { Schema, Types, Model } from "mongoose";
 
 export type ProductStatus = "draft" | "active" | "inactive";
+export type ProductReviewStatus = "approved" | "pending_review" | "changes_requested";
 
 export interface IProductCode {
   type: "EAN" | "UPC" | "ISBN" | "QR" | "MODEL";
@@ -58,6 +59,8 @@ export interface IProduct {
   slug: string;
   categoryId: Types.ObjectId;
   brand: Types.ObjectId;
+  /** Store that first introduced this shared catalog product, when seller-created. */
+  createdBySellerId?: Types.ObjectId | null;
   categoryName: string;
   brandName: string;
   hasVariants: boolean;
@@ -83,6 +86,10 @@ export interface IProduct {
   stats: IProductStats;
   tags: string[];
   status: ProductStatus;
+  reviewStatus: ProductReviewStatus;
+  reviewNote?: string | null;
+  reviewedBy?: Types.ObjectId | null;
+  reviewedAt?: Date | null;
 
   isFeatured: boolean;
   isBestseller: boolean;
@@ -142,6 +149,7 @@ const ProductSchema = new Schema(
       required: true,
     },
     brand: { type: Schema.Types.ObjectId, ref: "Brand", required: true },
+    createdBySellerId: { type: Schema.Types.ObjectId, ref: "Seller", default: null, index: true, select: false },
     categoryName: { type: String, trim: true, default: "" },
     brandName: { type: String, trim: true, default: "" },
     hasVariants: { type: Boolean, default: false },
@@ -187,6 +195,15 @@ const ProductSchema = new Schema(
       default: "draft",
       index: true,
     },
+    reviewStatus: {
+      type: String,
+      enum: ["approved", "pending_review", "changes_requested"],
+      default: "approved",
+      index: true,
+    },
+    reviewNote: { type: String, default: null, maxlength: 2000 },
+    reviewedBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
+    reviewedAt: { type: Date, default: null },
 
     isFeatured: { type: Boolean, default: false, index: true },
     isBestseller: { type: Boolean, default: false, index: true },

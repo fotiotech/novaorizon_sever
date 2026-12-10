@@ -126,8 +126,8 @@ export function requireStoreAccount(
 ): void {
   requireUser(req, res, (err) => {
     if (err) return next(err);
-    if (req.user?.role !== "seller" && req.user?.role !== "customer") {
-      return next(new ForbiddenError("Use a seller account to manage a store."));
+    if (!req.user || !["seller", "customer", "admin"].includes(req.user.role)) {
+      return next(new ForbiddenError("A store account is required to manage stores."));
     }
     next();
   });
@@ -142,8 +142,8 @@ function requireSellerStoreAccess(allowSuspended: boolean) {
     requireUser(req, res, (err) => {
       if (err) return next(err);
       void (async () => {
-        if (req.user?.role !== "seller" && req.user?.role !== "customer") {
-          next(new ForbiddenError("Use a seller account to manage a store."));
+        if (!req.user || !["seller", "customer", "admin"].includes(req.user.role)) {
+          next(new ForbiddenError("A store account is required to manage a store."));
           return;
         }
         await connection();
@@ -191,7 +191,7 @@ function requireSellerStoreAccess(allowSuspended: boolean) {
           }
           if (account?.role === "seller") req.user.role = "seller";
         }
-        if (req.user?.role !== "seller") {
+        if (req.user?.role !== "seller" && req.user?.role !== "admin") {
           next(new ForbiddenError());
           return;
         }

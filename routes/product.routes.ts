@@ -14,6 +14,10 @@ import {
   updateProductQuantity,
   updateProductStatus,
   updateProductStockLevel,
+  listProductReviewQueue,
+  reviewSellerCreatedProduct,
+  listSellerProductEditRequests,
+  reviewSellerProductEditRequest,
 } from "../controllers/product.controller.js";
 import { requireAdmin } from "../middleware/auth.middleware.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
@@ -28,6 +32,10 @@ productRouter.get(
 );
 productRouter.get("/category-counts", asyncHandler(getCategoryProductCounts));
 productRouter.get("/picker", asyncHandler(listProducts));
+productRouter.get("/review-queue", asyncHandler(listProductReviewQueue));
+productRouter.patch("/:id/review", asyncHandler(reviewSellerCreatedProduct));
+productRouter.get("/edit-requests", asyncHandler(listSellerProductEditRequests));
+productRouter.patch("/edit-requests/:requestId/review", asyncHandler(reviewSellerProductEditRequest));
 
 // Standard CRUD
 productRouter.get("/", asyncHandler(findProducts));

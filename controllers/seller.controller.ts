@@ -5,10 +5,12 @@ import { randomBytes } from "node:crypto";
 import Seller from "../models/Seller.js";
 import User from "../models/User.js";
 import SellerListing from "../models/SellerListing.js";
+import ProductEditRequest from "../models/ProductEditRequest.js";
 import SellerBrandRequest from "../models/SellerBrandRequest.js";
 import Product from "../models/Product.js";
 import Brand from "../models/Brand.js";
 import Category from "../models/Category.js";
+import Carrier from "../models/Carrier.js";
 import Order from "../models/Order.js";
 import SellerPayoutBatch from "../models/SellerPayoutBatch.js";
 import { connection } from "../config/db.js";
@@ -93,19 +95,22 @@ function normalizeBarcode(type: unknown, value: unknown): {
   };
 }
 
-async function findProductByBarcode(normalized: string, raw: string) {
+async function findProductByBarcode(normalized: string, raw: string, includeHidden = false) {
   const aliases = [raw, normalized];
   if (normalized.length === 13 && normalized.startsWith("0")) {
     aliases.push(normalized.slice(1));
   }
-  const product: any = await Product.findOne({
+  const filter: Record<string, any> = {
     $or: [
       { normalizedBarcode: normalized },
       { "productCode.value": { $in: [...new Set(aliases)] } },
       { "variants.normalizedBarcode": normalized },
       { "variants.productCode.value": { $in: [...new Set(aliases)] } },
     ],
-  })
+  };
+  if (!includeHidden) filter.status = "active";
+  const product: any = await Product.findOne(filter)
+    .select("+createdBySellerId")
     .populate("brand", "name logoUrl url_slug")
     .populate("categoryId", "name slug")
     .lean();
@@ -319,6 +324,33 @@ function sanitizeOfferValues(
   return values;
 }
 
+async function validateStoreCarrierValues(
+  storeId: mongoose.Types.ObjectId,
+  fields: any[],
+  values: Record<string, unknown>,
+): Promise<void> {
+  const carrierField = fields.find(
+    (field) => String(field.code ?? "").toLowerCase() === "carrier" ||
+      String(field.formCode ?? "").toLowerCase() === "carrier",
+  );
+  if (!carrierField) return;
+
+  const key = String(carrierField.formCode ?? formKey(carrierField.code));
+  const raw = values[key] ?? values[carrierField.code];
+  if (raw === undefined || raw === null || raw === "") return;
+  const ids = [...new Set((Array.isArray(raw) ? raw : [raw]).map((value) => String(value)))];
+  if (ids.some((id) => !mongoose.Types.ObjectId.isValid(id))) {
+    throw new ValidationError({ [key]: ["Select a carrier created by your store."] });
+  }
+  const count = await Carrier.countDocuments({
+    _id: { $in: ids },
+    storeId,
+  });
+  if (count !== ids.length) {
+    throw new ValidationError({ [key]: ["Select a carrier created by your store."] });
+  }
+}
+
 /* ------------------------- seller setup --------------------------- */
 
 export async function getMySeller(
@@ -326,8 +358,8 @@ export async function getMySeller(
   res: Response,
 ): Promise<void> {
   await connection();
-  if (!req.user || !["customer", "seller"].includes(req.user.role)) {
-    throw new ForbiddenError("Use a seller account to access store details.");
+  if (!req.user || !["customer", "seller", "admin"].includes(req.user.role)) {
+    throw new ForbiddenError("A store account is required to access store details.");
   }
   const requestedId = clean(req.query.storeId ?? req.get("x-seller-store-id"), 40);
   const filter: Record<string, unknown> = { ownerUserId: req.user!.id };
@@ -360,8 +392,8 @@ export async function getMySeller(
 
 export async function listMyStores(req: Request, res: Response): Promise<void> {
   await connection();
-  if (!req.user || !["customer", "seller"].includes(req.user.role)) {
-    throw new ForbiddenError("Use a seller account to access your stores.");
+  if (!req.user || !["customer", "seller", "admin"].includes(req.user.role)) {
+    throw new ForbiddenError("A store account is required to access your stores.");
   }
   const stores = await Seller.find({ ownerUserId: req.user!.id })
     .select("businessName legalName slug email phone status statusNote setupCompletedAt pickupAddress deliveryRegions createdAt updatedAt")
@@ -372,8 +404,8 @@ export async function listMyStores(req: Request, res: Response): Promise<void> {
 
 export async function createMyStore(req: Request, res: Response): Promise<void> {
   await connection();
-  if (!["customer", "seller"].includes(req.user?.role ?? "")) {
-    throw new ForbiddenError("Use a seller account to create a store.");
+  if (!["customer", "seller", "admin"].includes(req.user?.role ?? "")) {
+    throw new ForbiddenError("A store account is required to create a store.");
   }
   const businessName = clean(req.body?.businessName, 120);
   if (businessName.length < 2) {
@@ -400,8 +432,8 @@ export async function createMyStore(req: Request, res: Response): Promise<void> 
 
 export async function updateMyStoreDetails(req: Request, res: Response): Promise<void> {
   await connection();
-  if (!["customer", "seller"].includes(req.user?.role ?? "")) {
-    throw new ForbiddenError("Use a seller account to manage stores.");
+  if (!["customer", "seller", "admin"].includes(req.user?.role ?? "")) {
+    throw new ForbiddenError("A store account is required to manage stores.");
   }
   const storeId = param(req, "storeId");
   if (!mongoose.Types.ObjectId.isValid(storeId)) {
@@ -490,8 +522,8 @@ export async function applyAsSeller(
   res: Response,
 ): Promise<void> {
   await connection();
-  if (!["customer", "seller"].includes(req.user?.role ?? "")) {
-    throw new ForbiddenError("Use a seller account to set up a store.");
+  if (!["customer", "seller", "admin"].includes(req.user?.role ?? "")) {
+    throw new ForbiddenError("A store account is required to set up a store.");
   }
   const requestedId = clean(req.body?.storeId ?? req.get("x-seller-store-id"), 40);
   let seller: any = null;
@@ -523,10 +555,273 @@ export async function listMyListings(
 ): Promise<void> {
   await connection();
   const listings = await SellerListing.find({ sellerId: sellerId(req) })
-    .populate("productId", "name slug images productCode normalizedBarcode brand categoryId status hasVariants variantThemes variantValues variants")
+    .populate("productId", "name slug images productCode normalizedBarcode brand categoryId status reviewStatus reviewNote hasVariants variantThemes variantValues variants +createdBySellerId")
     .sort({ updatedAt: -1 })
     .lean();
-  res.json({ data: listings });
+  res.json({ data: listings.map((listing: any) => ({
+    ...listing,
+    createdByCurrentStore: String(listing.productId?.createdBySellerId ?? "") === String(req.seller!.id),
+  })) });
+}
+
+/** Search the shared catalog by name, product code, SKU, MPN or model. */
+export async function searchSellerCatalog(req: Request, res: Response): Promise<void> {
+  await connection();
+  const query = clean(req.query.q, 120);
+  if (query.length < 2) {
+    res.json({ data: [] });
+    return;
+  }
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const matcher = new RegExp(escaped, "i");
+  const storeId = sellerId(req);
+  const ownProductFilter = { createdBySellerId: storeId };
+  const categoryIds = await Product.distinct("categoryId", {
+    $or: [{ status: "active" }, ownProductFilter],
+  });
+  const identifierPaths = new Set<string>();
+  await Promise.all(categoryIds.filter((categoryId) => mongoose.Types.ObjectId.isValid(String(categoryId))).map(async (categoryId) => {
+    const fields = await getCategoryFields(String(categoryId)).catch(() => []);
+    for (const field of fields) {
+      if (!isCatalogIdentifierField(field)) continue;
+      const key = String(field.formCode ?? "");
+      if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key)) continue;
+      identifierPaths.add(key);
+      identifierPaths.add(`variants.${key}`);
+      identifierPaths.add(`attributes.${key}`);
+      identifierPaths.add(`variants.attributes.${key}`);
+    }
+  }));
+  const identifierSearch = Array.from(identifierPaths, (path) => ({ [path]: matcher }));
+  const productMatches = await Product.find({
+    $and: [
+      { $or: [{ status: "active" }, ownProductFilter] },
+      { $or: [
+        { name: matcher },
+        { name_autocomplete: matcher },
+        { sku: matcher },
+        { normalizedBarcode: matcher },
+        { "productCode.value": matcher },
+        { "variants.normalizedBarcode": matcher },
+        { "variants.productCode.value": matcher },
+        { "variants.sku": matcher },
+        { mpn: matcher },
+        { model: matcher },
+        { modelNumber: matcher },
+        { manufacturerPartNumber: matcher },
+        { "variants.mpn": matcher },
+        { "variants.model": matcher },
+        { "variants.modelNumber": matcher },
+        { "variants.manufacturerPartNumber": matcher },
+        ...identifierSearch,
+      ] },
+    ],
+  })
+    .select("+createdBySellerId")
+    .populate("brand", "name logoUrl url_slug")
+    .populate("categoryId", "name slug")
+    .sort({ createdAt: -1 })
+    .limit(30)
+    .lean();
+
+  const productIds = productMatches.map((product: any) => product._id);
+  const [listings, editRequests] = await Promise.all([
+    SellerListing.find({ sellerId: storeId, productId: { $in: productIds } }).lean(),
+    ProductEditRequest.find({
+      sellerId: storeId,
+      productId: { $in: productIds },
+      status: { $in: ["pending_review", "changes_requested"] },
+    }).sort({ updatedAt: -1 }).lean(),
+  ]);
+  const listingByProduct = new Map(listings.map((listing: any) => [String(listing.productId), listing]));
+  const editRequestByProduct = new Map(editRequests.map((request: any) => [String(request.productId), request]));
+  res.json({ data: productMatches.map((product: any) => {
+    const listing = listingByProduct.get(String(product._id)) ?? null;
+    const editRequest = editRequestByProduct.get(String(product._id)) ?? null;
+    return {
+      product,
+      listing,
+      editRequest,
+      alreadyListed: Boolean(listing),
+      canList: product.status === "active",
+      createdByCurrentStore: String(product.createdBySellerId ?? "") === String(storeId),
+    };
+  }) });
+}
+
+/** Load a shared product and this store's open catalog correction request. */
+export async function getSellerProductEditRequest(req: Request, res: Response): Promise<void> {
+  await connection();
+  const productId = param(req, "productId");
+  if (!mongoose.Types.ObjectId.isValid(productId)) {
+    throw new ValidationError({ productId: ["Invalid catalog product ID."] });
+  }
+  const storeId = sellerId(req);
+  const product: any = await Product.findOne({ _id: productId, status: "active" })
+    .select("+createdBySellerId")
+    .populate("brand", "name logoUrl url_slug")
+    .populate("categoryId", "name slug")
+    .lean();
+  if (!product) throw new AppError("This catalog product is not available for edit requests.", 404);
+  if (String(product.createdBySellerId ?? "") === String(storeId)) {
+    throw new AppError("Use the product edit response flow for products created by your store.", 409);
+  }
+
+  const request = await ProductEditRequest.findOne({
+    sellerId: storeId,
+    productId,
+    status: { $in: ["pending_review", "changes_requested"] },
+  })
+    .sort({ updatedAt: -1 })
+    .lean();
+  res.json({ data: { product, request } });
+}
+
+/** Submit category-defined shared-field changes for admin review. */
+export async function submitSellerProductEditRequest(req: Request, res: Response): Promise<void> {
+  await connection();
+  const productId = param(req, "productId");
+  if (!mongoose.Types.ObjectId.isValid(productId)) {
+    throw new ValidationError({ productId: ["Invalid catalog product ID."] });
+  }
+  const storeId = sellerId(req);
+  const product: any = await Product.findOne({ _id: productId, status: "active" })
+    .select("+createdBySellerId")
+    .lean();
+  if (!product) throw new AppError("This catalog product is not available for edit requests.", 404);
+  if (String(product.createdBySellerId ?? "") === String(storeId)) {
+    throw new AppError("Use the product edit response flow for products created by your store.", 409);
+  }
+
+  const sets = await getCategoryAttributeSets(String(product.categoryId));
+  const allowed = new Set([
+    "name", "description", "shortDescription", "images", "tags", "hasVariants",
+    "variantThemes", "variantValues", "variants", "productCode", "type", "value",
+    "relatedProducts",
+  ]);
+  const variantAllowed = new Set(["variantId", "_id", "productCode", "normalizedBarcode", "mainImage", "images"]);
+  const addFieldKeys = (groups: any[]) => {
+    for (const group of groups ?? []) {
+      const groupCode = formKey(String(group.code ?? "")).toLowerCase();
+      if (["offers", "offerids", "logistics", "logisticsandshipping", "shipping"].includes(groupCode)) continue;
+      for (const field of group.attributes ?? []) {
+        if (field.isOffer === true) continue;
+        const code = String(field.code ?? "");
+        if (!code) continue;
+        const key = formKey(code);
+        if (["promotions", "offerIds", "carrier", "price", "listPrice", "quantity", "lowStockThreshold"].includes(key)) continue;
+        allowed.add(code);
+        allowed.add(key);
+        if (field.isVariant === true || field.isVariantAttribute === true || groupCode === "productcode") {
+          variantAllowed.add(code);
+          variantAllowed.add(key);
+        }
+      }
+      addFieldKeys(group.children ?? []);
+    }
+  };
+  for (const set of sets) addFieldKeys(set.groups);
+
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const candidate = body.changes && typeof body.changes === "object" ? body.changes : body;
+  const changes: Record<string, any> = {};
+  const stableValue = (value: any): any => {
+    if (value instanceof mongoose.Types.ObjectId) return value.toString();
+    if (Array.isArray(value)) return value.map(stableValue);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(
+        Object.keys(value).sort().map((key) => [key, stableValue(value[key])]),
+      );
+    }
+    return value;
+  };
+  for (const [key, value] of Object.entries(candidate)) {
+    if (!allowed.has(key) || value === undefined) continue;
+    let currentValue = product[key];
+    if ((key === "type" || key === "value") && !product.hasVariants && product.productCode) {
+      currentValue = product.productCode[key];
+    }
+    if (JSON.stringify(stableValue(currentValue)) === JSON.stringify(stableValue(value))) continue;
+    if (key === "variants" && Array.isArray(value)) {
+      changes.variants = value.map((variant: any) => {
+        if (!variant || typeof variant !== "object") return variant;
+        const safeVariant: Record<string, any> = {};
+        for (const [variantKey, variantValue] of Object.entries(variant)) {
+          if (variantAllowed.has(variantKey)) safeVariant[variantKey] = variantValue;
+        }
+        if (variant.attributes && typeof variant.attributes === "object") {
+          safeVariant.attributes = Object.fromEntries(
+            Object.entries(variant.attributes).filter(([variantKey]) => variantAllowed.has(variantKey)),
+          );
+        }
+        return safeVariant;
+      });
+    } else {
+      changes[key] = value;
+    }
+  }
+  if (Object.keys(changes).length === 0) {
+    throw new ValidationError({ changes: ["No editable shared product fields were submitted."] });
+  }
+
+  const existing = await ProductEditRequest.findOne({
+    sellerId: storeId,
+    productId,
+    status: { $in: ["pending_review", "changes_requested"] },
+  }).sort({ updatedAt: -1 });
+  if (existing?.status === "pending_review") {
+    throw new AppError("Your edit request is already waiting for admin review.", 409);
+  }
+  if (existing) {
+    existing.changes = changes;
+    existing.status = "pending_review";
+    existing.reviewNote = null;
+    existing.reviewedBy = null;
+    existing.reviewedAt = null;
+    await existing.save();
+    res.json({ data: existing.toJSON() });
+    return;
+  }
+
+  const created = await ProductEditRequest.create({
+    sellerId: storeId,
+    productId: new mongoose.Types.ObjectId(productId),
+    changes,
+    status: "pending_review",
+  });
+  res.status(201).json({ data: created.toJSON() });
+}
+
+/** Load one shared product and this store's offer for the shared rich form. */
+export async function getSellerCatalogProduct(req: Request, res: Response): Promise<void> {
+  await connection();
+  const productId = param(req, "productId");
+  if (!mongoose.Types.ObjectId.isValid(productId)) {
+    throw new ValidationError({ productId: ["Invalid catalog product ID."] });
+  }
+  const storeId = sellerId(req);
+  const product: any = await Product.findOne({
+    _id: productId,
+    $or: [{ status: "active" }, { createdBySellerId: storeId }],
+  })
+    .select("+createdBySellerId")
+    .populate("brand", "name logoUrl url_slug")
+    .populate("categoryId", "name slug")
+    .populate({ path: "carrier", model: Carrier, select: "name" })
+    .populate("relatedProducts.product", "name")
+    .lean();
+  if (!product) throw new AppError("This catalog product is not available to your store.", 404);
+  const listing = await SellerListing.findOne({ sellerId: storeId, productId }).lean();
+  res.json({ data: {
+    product,
+    listing,
+    alreadyListed: Boolean(listing),
+    canList: product.status === "active",
+    createdByCurrentStore: String(product.createdBySellerId ?? "") === String(storeId),
+    canEditProduct: String(product.createdBySellerId ?? "") === String(storeId) && product.reviewStatus === "changes_requested",
+    reviewStatus: product.reviewStatus ?? "approved",
+    reviewNote: product.reviewNote ?? null,
+  } });
 }
 
 export async function lookupCatalogBarcode(
@@ -542,10 +837,15 @@ export async function lookupCatalogBarcode(
     res.json({ data: { found: false, normalizedBarcode: code.normalized } });
     return;
   }
-  const listing: any = await SellerListing.findOne({
-    sellerId: sellerId(req),
-    productId: product._id,
-  }).lean();
+  const storeId = sellerId(req);
+  const [listing, editRequest] = await Promise.all([
+    SellerListing.findOne({ sellerId: storeId, productId: product._id }).lean(),
+    ProductEditRequest.findOne({
+      sellerId: storeId,
+      productId: product._id,
+      status: { $in: ["pending_review", "changes_requested"] },
+    }).sort({ updatedAt: -1 }).lean(),
+  ]);
   res.json({
     data: {
       found: true,
@@ -554,6 +854,8 @@ export async function lookupCatalogBarcode(
       alreadyListed: Boolean(listing),
       listing,
       canList: product.status === "active",
+      createdByCurrentStore: String(product.createdBySellerId ?? "") === String(storeId),
+      editRequest,
     },
   });
 }
@@ -592,18 +894,20 @@ export async function createListing(
   const existing: any = await SellerListing.findOne({ sellerId: listingSellerId, productId });
   const offerFields = await getOfferAttributes(String(product.categoryId));
   const listingAttributes = sanitizeOfferValues(req.body?.attributes, offerFields, false, product.hasVariants === true);
+  await validateStoreCarrierValues(listingSellerId, offerFields, listingAttributes);
 
   const rawVariants = Array.isArray(req.body?.variants) ? req.body.variants : [];
   let variants: Array<Record<string, unknown>> = [];
   if (product.hasVariants) {
     if (rawVariants.length === 0) {
-      throw new ValidationError({ variants: ["Add price and stock for at least one variant."] });
+      throw new ValidationError({ variants: ["Select at least one variant for your store offer."] });
     }
     const availableIds = new Set(
       (product.variants ?? []).map((v: any) => String(v.variantId ?? v._id ?? v.sku ?? "")),
     );
     const seen = new Set<string>();
-    variants = rawVariants.map((v: any) => {
+    const selectedOffers = new Map<string, Record<string, unknown>>();
+    for (const v of rawVariants) {
       const variantId = clean(v?.variantId, 120);
       const price = Number(v?.price);
       const quantity = Number(v?.quantity);
@@ -615,11 +919,12 @@ export async function createListing(
       }
       seen.add(variantId);
       const attributes = sanitizeOfferValues(v?.attributes, offerFields, true, true);
+      await validateStoreCarrierValues(listingSellerId, offerFields, attributes);
       const previous = existing?.variants?.find((entry: any) => String(entry.variantId) === variantId);
       if (previous && quantity < Number(previous.reserved ?? 0)) {
         throw new ValidationError({ variants: ["Stock cannot be lower than units reserved for open orders."] });
       }
-      return {
+      selectedOffers.set(variantId, {
         ...(previous?.toObject?.() ?? previous ?? {}),
         variantId,
         sku: clean(v?.sku, 100) || null,
@@ -628,11 +933,26 @@ export async function createListing(
         reserved: Number(previous?.reserved ?? 0),
         attributes,
         isActive: previous?.isActive ?? true,
-      };
+      });
+    }
+
+    const previousVariants = (existing?.variants ?? []) as any[];
+    const previousIds = new Set(previousVariants.map((entry) => String(entry.variantId)));
+    variants = previousVariants.map((previous: any) => {
+      const variantId = String(previous.variantId);
+      const selected = selectedOffers.get(variantId);
+      if (selected) {
+        selectedOffers.delete(variantId);
+        return { ...selected, isActive: true };
+      }
+      if (previous.isActive !== false && Number(previous.reserved ?? 0) > 0) {
+        throw new ValidationError({ variants: ["A variant with open orders cannot be removed from your offer."] });
+      }
+      return { ...(previous?.toObject?.() ?? previous), isActive: false };
     });
-    const merged = new Map<string, any>((existing?.variants ?? []).map((entry: any) => [String(entry.variantId), entry]));
-    for (const entry of variants) merged.set(String(entry.variantId), entry);
-    variants = Array.from(merged.values());
+    for (const [variantId, offer] of selectedOffers) {
+      if (!previousIds.has(variantId)) variants.push({ ...offer, isActive: true });
+    }
   }
 
   const price = Number(req.body?.price);
@@ -793,6 +1113,8 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
   }
   const offerFields = categoryFields.filter((field) => field.isOffer === true);
   const offerAttributes = sanitizeOfferValues(req.body?.offerAttributes, offerFields, false, hasVariants);
+  const storeId = sellerId(req);
+  await validateStoreCarrierValues(storeId, offerFields, offerAttributes);
 
   let productCode: { type: BarcodeType; value: string } | null = null;
   let normalizedBarcode: string | null = null;
@@ -857,7 +1179,15 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
         variantCode = { type: normalized.type, value: normalized.value };
         variantBarcode = normalized.normalized;
       }
-      const offerInput: any = offerById.get(variantId) ?? rawVariant;
+      requestVariants.push({
+        variantId,
+        attributes,
+        productCode: variantCode,
+        normalizedBarcode: variantBarcode,
+      });
+
+      const offerInput: any = offerById.get(variantId);
+      if (!offerInput) continue;
       const price = Number(offerInput?.price);
       const quantity = Number(offerInput?.quantity);
       if (!Number.isFinite(price) || price <= 0 || !Number.isInteger(quantity) || quantity < 0) {
@@ -869,12 +1199,7 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
         true,
         true,
       );
-      requestVariants.push({
-        variantId,
-        attributes,
-        productCode: variantCode,
-        normalizedBarcode: variantBarcode,
-      });
+      await validateStoreCarrierValues(storeId, offerFields, offerAttributesForVariant);
       variantOffers.push({
         variantId,
         price,
@@ -882,6 +1207,13 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
         sellerSku: clean(offerInput?.sellerSku ?? offerInput?.sku, 100) || null,
         attributes: offerAttributesForVariant,
       });
+    }
+    const unknownOfferVariant = [...offerById.keys()].find((variantId) => !seenIds.has(String(variantId)));
+    if (unknownOfferVariant) {
+      throw new ValidationError({ variants: ["An offer refers to a variant that is not part of this product."] });
+    }
+    if (variantOffers.length === 0) {
+      throw new ValidationError({ variants: ["Select at least one variant for your store offer."] });
     }
   } else {
     const price = Number(req.body?.price);
@@ -908,8 +1240,11 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
         { "variants.normalizedBarcode": { $in: codes } },
         { "variants.productCode.value": { $in: codeValues } },
       ],
-    }).populate("brand", "name logoUrl url_slug").populate("categoryId", "name slug").lean();
+    }).select("+createdBySellerId").populate("brand", "name logoUrl url_slug").populate("categoryId", "name slug").lean();
     if (existingProduct) {
+      if (existingProduct.status !== "active") {
+        throw new AppError("A product with this identifier is currently unavailable or awaiting catalog approval.", 409);
+      }
       await respondWithCatalogMatch(
         req,
         res,
@@ -928,6 +1263,9 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
     requestVariants,
   );
   if (identifierMatches.length > 0) {
+    if (identifierMatches.some((product: any) => product.status !== "active")) {
+      throw new AppError("A product with this identifier is currently unavailable or awaiting catalog approval.", 409);
+    }
     if (identifierMatches.length > 1) {
       res.status(409).json({
         error: "These MPN/model values match multiple catalog products. Contact support to resolve the match before requesting a duplicate.",
@@ -951,6 +1289,9 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
     status: { $ne: "inactive" },
   }).select("_id name brand categoryId").lean();
   if (matchedByName) {
+    if (matchedByName.status !== "active") {
+      throw new AppError("A product with this name and brand is currently unavailable or awaiting catalog approval.", 409);
+    }
     await respondWithCatalogMatch(
       req,
       res,
@@ -1011,6 +1352,7 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
       slug: `${slug(name)}-${normalizedBarcode || randomBytes(3).toString("hex")}`,
       categoryId,
       brand: brandId,
+      createdBySellerId: sellerId(req),
       categoryName: category.name,
       brandName: brand.name,
       ...productAttributes,
@@ -1023,13 +1365,21 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
       quantity: 0,
       images,
       description: clean(req.body?.description, 10000),
-      status: "active",
+      shortDescription: clean(req.body?.shortDescription, 1000),
+      status: "draft",
+      reviewStatus: "pending_review",
+      reviewNote: null,
+      reviewedBy: null,
+      reviewedAt: null,
     });
   } catch (error: any) {
     if (error?.code === 11000 && codes.length > 0) {
       for (const code of codes) {
-        const existing = await findProductByBarcode(code, code);
+        const existing = await findProductByBarcode(code, code, true);
         if (existing) {
+          if (existing.status !== "active") {
+            throw new AppError("A product with this code is currently awaiting catalog approval.", 409);
+          }
           await respondWithCatalogMatch(req, res, existing, "A matching product was added to the catalog at the same time. Add your offer to it below.");
           return;
         }
@@ -1061,7 +1411,7 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
         : [],
       isActive: true,
     });
-    res.status(201).json({ data: { product, listing, alreadyListed: true, canList: true } });
+    res.status(201).json({ data: { product, listing, alreadyListed: true, canList: false, reviewStatus: "pending_review" } });
   } catch (error) {
     await Product.deleteOne({ _id: product._id });
     throw error;
@@ -1117,13 +1467,121 @@ export async function reviewBrandRequest(req: Request, res: Response): Promise<v
 
 /* ----------------------- admin seller management ---------------------- */
 
+export async function createAdminSellerStore(req: Request, res: Response): Promise<void> {
+  await connection();
+  const businessName = clean(req.body?.businessName, 120);
+  if (businessName.length < 2) {
+    throw new ValidationError({ businessName: ["Store name must be at least 2 characters."] });
+  }
+  const owner: any = await User.findById(req.user!.id).select("_id name email role");
+  if (!owner || owner.role !== "admin") throw new ForbiddenError("An admin account is required to create an admin-owned store.");
+
+  const store = await Seller.create({
+    ownerUserId: owner._id,
+    businessName,
+    legalName: "",
+    slug: `${slug(businessName)}-${randomBytes(3).toString("hex")}`,
+    email: owner.email,
+    phone: "",
+    pickupAddress: { street: "", city: "", region: "", country: "CM" },
+    deliveryFee: 0,
+    freeDeliveryThreshold: null,
+    deliveryRegions: [],
+    estimatedDeliveryDays: 3,
+    deliveryInstructions: null,
+    status: "draft",
+    setupCompletedAt: null,
+    statusHistory: [],
+    ownerHistory: [],
+    submittedAt: new Date(),
+  });
+  const result = await Seller.findById(store._id)
+    .populate("ownerUserId", "name email")
+    .lean();
+  res.status(201).json({ data: result });
+}
+
+export async function updateAdminSellerStore(req: Request, res: Response): Promise<void> {
+  await connection();
+  const id = param(req, "sellerId");
+  if (!mongoose.Types.ObjectId.isValid(id)) throw new AppError("Store not found.", 404);
+  const seller: any = await Seller.findById(id);
+  if (!seller) throw new AppError("Store not found.", 404);
+  const body = req.body ?? {};
+
+  if (body.businessName !== undefined) {
+    const businessName = clean(body.businessName, 120);
+    if (businessName.length < 2) throw new ValidationError({ businessName: ["Store name must be at least 2 characters."] });
+    seller.businessName = businessName;
+    seller.slug = `${slug(businessName)}-${String(seller._id).slice(-6)}`;
+  }
+  if (body.legalName !== undefined) {
+    const legalName = clean(body.legalName, 160);
+    if (!legalName) throw new ValidationError({ legalName: ["Legal business name is required."] });
+    seller.legalName = legalName;
+  }
+  if (body.email !== undefined) {
+    const email = clean(body.email, 200).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ValidationError({ email: ["Enter a valid contact email."] });
+    seller.email = email;
+  }
+  if (body.phone !== undefined) {
+    const phone = clean(body.phone, 40);
+    if (!phone) throw new ValidationError({ phone: ["Phone number is required."] });
+    seller.phone = phone;
+  }
+  if (body.website !== undefined) seller.website = clean(body.website, 300) || null;
+  if (body.registrationNumber !== undefined) seller.registrationNumber = clean(body.registrationNumber, 100) || null;
+  if (body.pickupAddress !== undefined) {
+    const address = {
+      street: clean(body.pickupAddress?.street, 240),
+      city: clean(body.pickupAddress?.city, 100),
+      region: clean(body.pickupAddress?.region, 100),
+      country: clean(body.pickupAddress?.country, 2).toUpperCase(),
+    };
+    if (!address.street || !address.city || !address.region || address.country.length !== 2) {
+      throw new ValidationError({ pickupAddress: ["Complete the pickup address and two-letter country code."] });
+    }
+    seller.pickupAddress = address;
+  }
+  if (body.deliveryRegions !== undefined) {
+    const regions = Array.isArray(body.deliveryRegions)
+      ? Array.from(new Set<string>(body.deliveryRegions.map((value: unknown) => clean(value, 100)).filter(Boolean)))
+      : [];
+    if (regions.length === 0) throw new ValidationError({ deliveryRegions: ["Add at least one delivery region."] });
+    seller.deliveryRegions = regions;
+  }
+  if (body.deliveryFee !== undefined) {
+    const value = Number(body.deliveryFee);
+    if (!Number.isFinite(value) || value < 0) throw new ValidationError({ deliveryFee: ["Delivery fee must be zero or greater."] });
+    seller.deliveryFee = value;
+  }
+  if (body.freeDeliveryThreshold !== undefined) {
+    const value = body.freeDeliveryThreshold === "" || body.freeDeliveryThreshold === null ? null : Number(body.freeDeliveryThreshold);
+    if (value !== null && (!Number.isFinite(value) || value < 0)) throw new ValidationError({ freeDeliveryThreshold: ["Threshold must be zero or greater."] });
+    seller.freeDeliveryThreshold = value;
+  }
+  if (body.estimatedDeliveryDays !== undefined) {
+    const value = Number(body.estimatedDeliveryDays);
+    if (!Number.isInteger(value) || value < 1 || value > 90) throw new ValidationError({ estimatedDeliveryDays: ["Estimated delivery days must be between 1 and 90."] });
+    seller.estimatedDeliveryDays = value;
+  }
+  if (body.deliveryInstructions !== undefined) seller.deliveryInstructions = clean(body.deliveryInstructions, 1000) || null;
+
+  await seller.save();
+  const updated = await Seller.findById(seller._id)
+    .populate("ownerUserId", "name email")
+    .lean();
+  res.json({ data: updated });
+}
+
 export async function listAdminSellerStores(req: Request, res: Response): Promise<void> {
   await connection();
   const status = clean(req.query.status, 30).toLowerCase();
   const search = clean(req.query.search, 120);
   const filter: Record<string, any> = {};
   if (status === "active") filter.status = "approved";
-  else if (["suspended", "pending", "rejected"].includes(status)) filter.status = status;
+  else if (["draft", "suspended", "pending", "rejected"].includes(status)) filter.status = status;
   if (search) {
     const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const matcher = new RegExp(escaped, "i");
@@ -1258,8 +1716,8 @@ export async function transferAdminSellerStoreOwner(req: Request, res: Response)
     User.findOne({ email }).select("_id name email role"),
   ]);
   if (!store) throw new AppError("Store not found.", 404);
-  if (!nextOwner || nextOwner.role !== "seller") {
-    throw new ValidationError({ email: ["No seller account was found for this email."] });
+  if (!nextOwner || !["seller", "admin"].includes(nextOwner.role)) {
+    throw new ValidationError({ email: ["No seller or admin account was found for this email."] });
   }
   if (String(store.ownerUserId) === String(nextOwner._id)) {
     throw new AppError("This seller already owns the store.", 409);

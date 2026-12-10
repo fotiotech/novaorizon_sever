@@ -289,9 +289,10 @@ export async function addToCart(req: Request, res: Response): Promise<void> {
   }
 
   const product: any = await Product.findById(productId)
-    .select("price name images quantity reserved lowStockThreshold hasVariants variants")
+    .select("price name images quantity reserved lowStockThreshold hasVariants variants status")
     .lean();
   if (!product) throw new AppError("Product not found", 404);
+  if (product.status !== "active") throw new AppError("This product is not available for purchase.", 404);
   const variantInfo = variant ? variantDetails(product, String(variant)) : null;
   if (variant && !variantInfo?.variant) throw new AppError("This product variant is unavailable.", 409);
   if (product.hasVariants && !variant) throw new AppError("Choose a product variant first.", 400);

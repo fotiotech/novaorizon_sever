@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import Carrier from "../models/Carrier.js";
 import Product from "../models/Product.js";
+import SellerListing from "../models/SellerListing.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
 
@@ -34,9 +35,9 @@ function sanitizeRegions(raw: any): any[] {
       typeof r.basePrice === "number"
         ? r.basePrice
         : parseFloat(String(r.basePrice));
-    if (!Number.isFinite(basePrice))
+    if (!Number.isFinite(basePrice) || basePrice < 0)
       throw new ValidationError({
-        regionsServed: ["basePrice must be a number"],
+        regionsServed: ["basePrice must be a non-negative number"],
       });
     return {
       region: String(r.region),
@@ -56,11 +57,11 @@ export async function createCarrier(
   const name = String(body.name ?? "").trim();
   const contact = String(body.contact ?? "").trim();
   const email = String(body.email ?? "").trim();
-  if (!name || !contact || !email) {
+  if (!name || !contact || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
     throw new ValidationError({
       name: name ? undefined : ["name required"],
       contact: contact ? undefined : ["contact required"],
-      email: email ? undefined : ["email required"],
+      email: !email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? undefined : ["Enter a valid contact email."],
     });
   }
 
@@ -90,13 +91,152 @@ export async function createCarrier(
 
 export async function getCarriers(_req: Request, res: Response): Promise<void> {
   await connection();
-  const carriers = await Carrier.find().lean();
+  const carriers = await Carrier.find({ storeId: null }).lean();
   res.json({
     data: carriers.map((c: any) => ({
       ...c,
       _id: c._id.toString(),
     })),
   });
+}
+
+/** List carriers owned by the authenticated store. */
+export async function getMyStoreCarriers(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  await connection();
+  const storeId = new mongoose.Types.ObjectId(req.seller!.id);
+  const carriers = await Carrier.find({ storeId }).sort({ name: 1 }).lean();
+  res.json({
+    data: carriers.map((carrier: any) => ({
+      _id: String(carrier._id),
+      name: carrier.name,
+      contact: carrier.contact,
+      email: carrier.email,
+      regionsServed: carrier.regionsServed ?? [],
+      costWeight: carrier.costWeight ?? 0,
+    })),
+  });
+}
+
+/** Create a carrier that belongs only to the authenticated store. */
+export async function createMyStoreCarrier(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const body = req.body ?? {};
+  const name = String(body.name ?? "").trim();
+  const contact = String(body.contact ?? "").trim();
+  const email = String(body.email ?? "").trim();
+  if (!name || !contact || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    throw new ValidationError({
+      name: name ? undefined : ["name required"],
+      contact: contact ? undefined : ["contact required"],
+      email: !email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? undefined : ["Enter a valid contact email."],
+    });
+  }
+
+  const costWeight =
+    typeof body.costWeight === "number"
+      ? body.costWeight
+      : parseFloat(String(body.costWeight));
+  if (!Number.isFinite(costWeight) || costWeight < 0) {
+    throw new ValidationError({ costWeight: ["Must be a non-negative number"] });
+  }
+
+  await connection();
+  const regionsServed = sanitizeRegions(body.regionsServed);
+  if (regionsServed.length === 0) {
+    throw new ValidationError({ regionsServed: ["Add at least one delivery region."] });
+  }
+  const carrier = await Carrier.create({
+    storeId: new mongoose.Types.ObjectId(req.seller!.id),
+    name,
+    contact,
+    email: email.toLowerCase(),
+    regionsServed,
+    costWeight,
+  });
+  res.status(201).json({ success: true, data: carrier.toJSON() });
+}
+
+/** Update only a carrier that belongs to the authenticated store. */
+export async function updateMyStoreCarrier(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const id = param(req, "carrierId");
+  toObjectIdOrThrow(id, "carrierId");
+  await connection();
+  const carrier = await Carrier.findOne({
+    _id: id,
+    storeId: new mongoose.Types.ObjectId(req.seller!.id),
+  });
+  if (!carrier) throw new AppError("Carrier not found for this store.", 404);
+
+  const body = req.body ?? {};
+  if (body.name !== undefined) {
+    const name = String(body.name).trim();
+    if (!name) throw new ValidationError({ name: ["Carrier name is required."] });
+    carrier.name = name;
+  }
+  if (body.contact !== undefined) {
+    const contact = String(body.contact).trim();
+    if (!contact) throw new ValidationError({ contact: ["Contact number is required."] });
+    carrier.contact = contact;
+  }
+  if (body.email !== undefined) {
+    const email = String(body.email).trim().toLowerCase();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new ValidationError({ email: ["Enter a valid contact email."] });
+    }
+    carrier.email = email;
+  }
+  if (body.costWeight !== undefined) {
+    const costWeight = Number(body.costWeight);
+    if (!Number.isFinite(costWeight) || costWeight < 0) {
+      throw new ValidationError({ costWeight: ["Cost per kg must be zero or greater."] });
+    }
+    carrier.costWeight = costWeight;
+  }
+  if (body.regionsServed !== undefined) {
+    const regionsServed = sanitizeRegions(body.regionsServed);
+    if (regionsServed.length === 0) {
+      throw new ValidationError({ regionsServed: ["Add at least one delivery region."] });
+    }
+    carrier.regionsServed = regionsServed;
+  }
+
+  await carrier.save();
+  res.json({ success: true, data: carrier.toJSON() });
+}
+
+/** Delete a store carrier only after it is no longer used by store offers. */
+export async function deleteMyStoreCarrier(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const id = param(req, "carrierId");
+  toObjectIdOrThrow(id, "carrierId");
+  await connection();
+  const storeId = new mongoose.Types.ObjectId(req.seller!.id);
+  const carrier = await Carrier.findOne({ _id: id, storeId }).select("_id").lean();
+  if (!carrier) throw new AppError("Carrier not found for this store.", 404);
+
+  const inUse = await SellerListing.exists({
+    sellerId: storeId,
+    $or: [
+      { "attributes.carrier": id },
+      { "variants.attributes.carrier": id },
+    ],
+  });
+  if (inUse) {
+    throw new AppError("This carrier is used by an offer. Remove it from the offer before deleting it.", 409);
+  }
+
+  await Carrier.deleteOne({ _id: id, storeId });
+  res.json({ success: true });
 }
 
 export async function getCarrierById(
@@ -125,7 +265,13 @@ export async function updateCarrier(
   const update: Record<string, any> = {};
   if (body.name !== undefined) update.name = String(body.name).trim();
   if (body.contact !== undefined) update.contact = String(body.contact).trim();
-  if (body.email !== undefined) update.email = String(body.email).trim();
+  if (body.email !== undefined) {
+    const email = String(body.email).trim().toLowerCase();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new ValidationError({ email: ["Enter a valid contact email."] });
+    }
+    update.email = email;
+  }
   if (body.costWeight !== undefined) {
     const cw =
       typeof body.costWeight === "number"

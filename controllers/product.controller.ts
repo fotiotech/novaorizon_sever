@@ -3,6 +3,8 @@ import mongoose from "mongoose";
 import { randomUUID } from "node:crypto";
 import slugify from "slugify";
 import Product from "../models/Product.js";
+import Seller from "../models/Seller.js";
+import ProductEditRequest from "../models/ProductEditRequest.js";
 import "../models/Brand.js";
 import Category from "../models/Category.js";
 import { connection } from "../config/db.js";
@@ -858,6 +860,217 @@ export async function findProducts(req: Request, res: Response): Promise<void> {
   });
 }
 
+/** Admin queue for products submitted by stores for shared-catalog approval. */
+export async function listProductReviewQueue(_req: Request, res: Response): Promise<void> {
+  await connection();
+  const products = await Product.find({
+    createdBySellerId: { $ne: null },
+    reviewStatus: "pending_review",
+  })
+    .select("+createdBySellerId")
+    .populate({ path: "createdBySellerId", model: Seller, select: "businessName slug" })
+    .populate("brand", "name logoUrl")
+    .populate("categoryId", "name slug")
+    .sort({ updatedAt: -1 })
+    .lean();
+  res.json({ data: products.map(serialize) });
+}
+
+/** Approve a store-submitted product or return it to the owner with feedback. */
+export async function reviewSellerCreatedProduct(req: Request, res: Response): Promise<void> {
+  await connection();
+  const id = param(req, "id");
+  const action = String(req.body?.action ?? "").trim();
+  const note = String(req.body?.note ?? "").trim().slice(0, 2000);
+  if (!mongoose.Types.ObjectId.isValid(id)) throw new ValidationError({ id: ["Invalid product ID."] });
+  if (!["approve", "request_edits"].includes(action)) {
+    throw new ValidationError({ action: ["Choose approve or request_edits."] });
+  }
+  if (action === "request_edits" && note.length < 3) {
+    throw new ValidationError({ note: ["Add a clear note describing the changes needed."] });
+  }
+
+  const product: any = await Product.findOne({
+    _id: id,
+    createdBySellerId: { $ne: null },
+    reviewStatus: "pending_review",
+  }).select("+createdBySellerId");
+  if (!product) throw new AppError("Product review request not found.", 404);
+
+  product.reviewStatus = action === "approve" ? "approved" : "changes_requested";
+  product.reviewNote = action === "approve" ? null : note;
+  product.reviewedBy = req.user?.id ?? null;
+  product.reviewedAt = new Date();
+  product.status = action === "approve" ? "active" : "draft";
+  await product.save();
+
+  const result = await Product.findById(product._id)
+    .select("+createdBySellerId")
+    .populate({ path: "createdBySellerId", model: Seller, select: "businessName slug" })
+    .populate("brand", "name logoUrl")
+    .populate("categoryId", "name slug")
+    .lean();
+  res.json({ data: result ? serialize(result) : null });
+}
+
+/** Admin queue for seller requests to correct an existing shared product. */
+export async function listSellerProductEditRequests(_req: Request, res: Response): Promise<void> {
+  await connection();
+  const requests = await ProductEditRequest.find({ status: "pending_review" })
+    .populate("sellerId", "businessName slug")
+    .populate("productId")
+    .sort({ updatedAt: -1 })
+    .lean();
+  res.json({ data: requests });
+}
+
+/** Apply a seller's proposed shared-product correction or return it for edits. */
+export async function reviewSellerProductEditRequest(req: Request, res: Response): Promise<void> {
+  await connection();
+  const requestId = param(req, "requestId");
+  const action = String(req.body?.action ?? "").trim();
+  const note = String(req.body?.note ?? "").trim().slice(0, 2000);
+  if (!mongoose.Types.ObjectId.isValid(requestId)) {
+    throw new ValidationError({ requestId: ["Invalid product edit request ID."] });
+  }
+  if (!["approve", "request_edits"].includes(action)) {
+    throw new ValidationError({ action: ["Choose approve or request_edits."] });
+  }
+  if (action === "request_edits" && note.length < 3) {
+    throw new ValidationError({ note: ["Add a clear note describing the requested correction."] });
+  }
+
+  const editRequest: any = await ProductEditRequest.findOne({
+    _id: requestId,
+    status: "pending_review",
+  });
+  if (!editRequest) throw new AppError("Product edit request not found.", 404);
+
+  if (action === "request_edits") {
+    editRequest.status = "changes_requested";
+    editRequest.reviewNote = note;
+    editRequest.reviewedBy = req.user?.id ?? null;
+    editRequest.reviewedAt = new Date();
+    await editRequest.save();
+  } else {
+    const current: any = await Product.findById(editRequest.productId).lean();
+    if (!current || current.status !== "active") {
+      throw new AppError("The shared product is no longer active and cannot receive this edit request.", 409);
+    }
+    const merged = { ...current, ...editRequest.changes, _id: String(current._id) };
+    const prepared = await prepareProductPayload(merged);
+    if (!prepared.ok) throw new ValidationError({ _form: [prepared.error] });
+    if (!prepared.providedId) throw new AppError("Unable to resolve the shared product for this request.", 409);
+
+    const update: Record<string, any> = {
+      ...prepared.payload,
+      status: current.status,
+      reviewStatus: current.reviewStatus ?? "approved",
+    };
+    delete update.createdAt;
+    delete update._id;
+    delete update.__v;
+    update.updatedAt = new Date();
+    const product = await Product.findByIdAndUpdate(
+      current._id,
+      { $set: update, $unset: { keyFeatures: "", specifications: "" } },
+      { new: true, runValidators: true },
+    );
+    if (!product) throw new AppError("Shared product not found.", 404);
+
+    editRequest.status = "approved";
+    editRequest.reviewNote = null;
+    editRequest.reviewedBy = req.user?.id ?? null;
+    editRequest.reviewedAt = new Date();
+    await editRequest.save();
+  }
+
+  const result = await ProductEditRequest.findById(editRequest._id)
+    .populate("sellerId", "businessName slug")
+    .populate("productId")
+    .lean();
+  res.json({ data: result });
+}
+
+/**
+ * Sellers may edit shared product fields only after an admin requested
+ * changes, and only on products introduced by their selected store.
+ */
+export async function updateSellerCreatedProduct(req: Request, res: Response): Promise<void> {
+  await connection();
+  const productId = param(req, "productId");
+  const storeId = req.seller?.id;
+  if (!storeId || !mongoose.Types.ObjectId.isValid(productId)) {
+    throw new ValidationError({ productId: ["Invalid catalog product ID."] });
+  }
+  const product: any = await Product.findOne({
+    _id: productId,
+    createdBySellerId: storeId,
+    reviewStatus: "changes_requested",
+  }).select("+createdBySellerId categoryId brand").lean();
+  if (!product) throw new AppError("There is no product edit request for this store.", 409);
+
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const sets = await getCategoryAttributeSets(String(product.categoryId));
+  const allowed = new Set([
+    "name", "description", "shortDescription", "images", "tags", "hasVariants",
+    "variantThemes", "variantValues", "variants", "productCode", "type", "value",
+    "categoryId", "brand", "relatedProducts", "status",
+  ]);
+  const variantAllowed = new Set([
+    "variantId", "_id", "productCode", "normalizedBarcode", "mainImage", "images",
+  ]);
+  const addFieldKeys = (groups: any[]) => {
+    for (const group of groups ?? []) {
+      for (const field of group.attributes ?? []) {
+        if (field.isOffer === true) continue;
+        const code = String(field.code ?? "");
+        if (!code) continue;
+        allowed.add(code);
+        allowed.add(normalizeKey(code));
+        if (field.isVariant === true || field.isVariantAttribute === true || String(group.code ?? "").toLowerCase() === "productcode") {
+          variantAllowed.add(code);
+          variantAllowed.add(normalizeKey(code));
+        }
+      }
+      addFieldKeys(group.children ?? []);
+    }
+  };
+  for (const set of sets) addFieldKeys(set.groups);
+
+  const safeBody: Record<string, any> = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (allowed.has(key)) safeBody[key] = value;
+  }
+  safeBody._id = productId;
+  safeBody.categoryId = String(product.categoryId);
+  safeBody.brand = String(product.brand);
+  if (Array.isArray(body.variants)) {
+    safeBody.variants = body.variants.map((variant: any) => {
+      if (!variant || typeof variant !== "object") return variant;
+      const safeVariant: Record<string, any> = {};
+      for (const [key, value] of Object.entries(variant)) {
+        if (variantAllowed.has(key)) safeVariant[key] = value;
+      }
+      if (variant.attributes && typeof variant.attributes === "object") {
+        safeVariant.attributes = Object.fromEntries(
+          Object.entries(variant.attributes).filter(([key]) => variantAllowed.has(key)),
+        );
+      }
+      return safeVariant;
+    });
+  }
+  safeBody.status = "draft";
+  safeBody.reviewStatus = "pending_review";
+  safeBody.reviewNote = null;
+  safeBody.reviewedBy = null;
+  safeBody.reviewedAt = null;
+
+  req.params.id = productId;
+  req.body = safeBody;
+  await updateProduct(req, res);
+}
+
 export async function listProducts(req: Request, res: Response): Promise<void> {
   await connection();
   const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 100));
@@ -1057,6 +1270,15 @@ export async function updateProduct(
   if (payload.categoryId === undefined) delete payload.categoryId;
   if (payload.carrier === undefined) delete payload.carrier;
 
+  const reviewState: any = await Product.findById(objectId).select("reviewStatus").lean();
+  if (!reviewState) throw new AppError("Product not found", 404);
+  if (
+    ["pending_review", "changes_requested"].includes(String(reviewState.reviewStatus)) &&
+    payload.status === "active"
+  ) {
+    throw new AppError("Approve this store-submitted product from the product review queue.", 409);
+  }
+
   const product = await Product.findByIdAndUpdate(
     objectId,
     { $set: payload, $unset: { keyFeatures: "", specifications: "" } },
@@ -1126,6 +1348,11 @@ export async function updateProductStatus(
   }
 
   await connection();
+  const current: any = await Product.findById(pid).select("reviewStatus").lean();
+  if (!current) throw new AppError("Product not found", 404);
+  if (normalized === "active" && ["pending_review", "changes_requested"].includes(String(current.reviewStatus))) {
+    throw new AppError("Approve this store-submitted product from the product review queue.", 409);
+  }
   const product = await Product.findByIdAndUpdate(
     pid,
     { $set: { status: normalized, updatedAt: new Date() } },

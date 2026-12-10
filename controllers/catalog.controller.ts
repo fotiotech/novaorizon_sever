@@ -352,7 +352,7 @@ export async function listPublicCarriers(
 ): Promise<void> {
   await connection();
 
-  const carriers = await Carrier.find().sort({ name: 1 }).lean();
+  const carriers = await Carrier.find({ storeId: null }).sort({ name: 1 }).lean();
 
   res.json({
     data: carriers.map((c: any) => ({

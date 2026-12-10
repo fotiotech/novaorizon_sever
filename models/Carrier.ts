@@ -1,4 +1,4 @@
-import mongoose, { Schema, Model, HydratedDocument } from "mongoose";
+import mongoose, { Schema, Types, Model, HydratedDocument } from "mongoose";
 
 export interface ICarrierRegion {
   region: string;
@@ -7,6 +7,7 @@ export interface ICarrierRegion {
 }
 
 export interface ICarrier {
+  storeId?: Types.ObjectId | null;
   name: string;
   contact: string;
   email: string;
@@ -30,9 +31,15 @@ const RegionSchema = new Schema(
 
 const CarrierSchema = new Schema<ICarrier, CarrierModel>(
   {
+    storeId: {
+      type: Schema.Types.ObjectId,
+      ref: "Seller",
+      default: null,
+      index: true,
+    },
     name: { type: String, required: true },
     contact: { type: String, required: true },
-    email: { type: String, required: true },
+    email: { type: String, default: "", trim: true, lowercase: true },
     regionsServed: { type: [RegionSchema], required: true },
     costWeight: { type: Number, required: true },
   },
