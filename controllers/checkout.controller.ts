@@ -62,6 +62,22 @@ export async function createOrder(req: Request, res: Response): Promise<void> {
     return;
   }
 
+  if (!result.reused && actor.userId) {
+    void notifyCustomerAboutOrderUpdate({
+      userId: actor.userId,
+      orderNumber: result.order.orderNumber,
+      title: "Order placed",
+      message: `Your order #${result.order.orderNumber} was placed successfully.`,
+      type: "order",
+      data: {
+        orderStatus: result.order.orderStatus,
+        paymentStatus: result.order.paymentStatus,
+      },
+    }).catch((error) => {
+      console.error("[createOrder] customer notification failed:", error);
+    });
+  }
+
   res.status(result.reused ? 200 : 201).json({
     success: true,
     data: { order: result.order, reused: result.reused },
