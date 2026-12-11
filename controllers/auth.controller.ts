@@ -91,7 +91,15 @@ export async function login(req: Request, res: Response): Promise<void> {
 export async function logout(req: Request, res: Response): Promise<void> {
   // Only clear the session for the app that asked; the other app's session
   // stays intact. clearCookie needs the same path/domain as the original.
-  res.clearCookie(sessionCookieName(resolveAudience(req)), cookieOptions());
+  const cookieName = sessionCookieName(resolveAudience(req));
+  const options = cookieOptions();
+  res.clearCookie(cookieName, options);
+
+  // Also clear a host-only cookie in case COOKIE_DOMAIN was added or changed
+  // after the browser received its original session cookie.
+  if (options.domain) {
+    res.clearCookie(cookieName, { ...options, domain: undefined });
+  }
   res.json({ success: true });
 }
 
