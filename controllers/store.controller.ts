@@ -11,6 +11,8 @@ import SellerListing from "../models/SellerListing.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
 import { consumeRateLimit } from "../utils/rate-limit.js";
+import { promotionMatchesProduct } from "../utils/promotion-rules.js";
+import { attachPromotionCollectionMembership } from "../utils/promotion-membership.js";
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
@@ -51,6 +53,12 @@ export async function getPublicStore(req: Request, res: Response): Promise<void>
   ]);
   const listingByProduct = new Map(listings.map((listing: any) => [String(listing.productId), listing]));
   const productIds = [...listingByProduct.keys()];
+  const products: any[] = productIds.length
+    ? await Product.find({ _id: { $in: productIds }, status: "active" })
+        .select("-embedding -embeddingText -embeddingModel")
+        .lean()
+    : [];
+  await attachPromotionCollectionMembership(promotions as any[]);
   const automaticPercentDiscount = new Map<string, { percent: number; name: string; label: string }>();
   for (const promotion of promotions as any[]) {
     if (promotion.code || promotion.promotionType?.calculationType !== "percentage") continue;
@@ -60,18 +68,15 @@ export async function getPublicStore(req: Request, res: Response): Promise<void>
     const percent = Number(values.percentage);
     if (!Number.isFinite(percent) || percent <= 0 || percent > 100) continue;
     const label = `${percent}% off`;
-    for (const productId of (promotion.scope?.productIds ?? []).map(String)) {
+    for (const product of products) {
+      if (!promotionMatchesProduct(product, promotion)) continue;
+      const productId = String(product._id);
       const current = automaticPercentDiscount.get(productId);
       if (!current || percent > current.percent) {
         automaticPercentDiscount.set(productId, { percent, name: promotion.name, label });
       }
     }
   }
-  const products: any[] = productIds.length
-    ? await Product.find({ _id: { $in: productIds }, status: "active" })
-        .select("name slug images price")
-        .lean()
-    : [];
   const storeProducts = products.map((product: any) => {
     const listing: any = listingByProduct.get(String(product._id));
     const activeVariants = (listing.variants ?? []).filter((variant: any) => variant.isActive !== false);
@@ -107,7 +112,6 @@ export async function getPublicStore(req: Request, res: Response): Promise<void>
       .filter(Boolean),
   })).filter((collection: any) => collection.products.length > 0);
   const storefrontPromotions = promotions.map((promotion: any) => {
-    const ids = (promotion.scope?.productIds ?? []).map(String);
     const propertyValues = promotion.propertyValues instanceof Map
       ? Object.fromEntries(promotion.propertyValues)
       : promotion.propertyValues ?? {};
@@ -125,7 +129,10 @@ export async function getPublicStore(req: Request, res: Response): Promise<void>
       imageUrl: promotion.imageUrl ?? null,
       code: promotion.code ?? null,
       label,
-      products: ids.map((id: string) => productCardById.get(id)).filter(Boolean),
+      products: products
+        .filter((product) => promotionMatchesProduct(product, promotion))
+        .map((product) => productCardById.get(String(product._id)))
+        .filter(Boolean),
     };
   }).filter((promotion: any) => promotion.products.length > 0);
 

@@ -6,18 +6,12 @@ export interface RenderPromotion {
   code: string | null;
   calculationType: string;
   discount: number | null;
-  offerId: string | null;
+  displayLabel?: string | null;
+  buyQuantity?: number | null;
+  getQuantity?: number | null;
   priority: number;
   startDate: string;
   endDate: string;
-  offer: {
-    name: string;
-    type: string;
-    discountValue: number | null;
-    buyQuantity: number | null;
-    getQuantity: number | null;
-    bundleQuantity: number | null;
-  } | null;
 }
 
 export interface RenderPricing {
@@ -30,10 +24,8 @@ export interface RenderPricing {
 function priceEffectFor(product: any, promotion: RenderPromotion): number {
   const base = Number(product?.price) || 0;
   if (base <= 0) return 0;
-  const type = promotion.offer?.type ?? promotion.calculationType;
-  const value = Number(
-    promotion.offer?.discountValue ?? promotion.discount ?? 0,
-  );
+  const type = promotion.calculationType;
+  const value = Number(promotion.discount ?? 0);
   if (!Number.isFinite(value) || value <= 0) return 0;
 
   if (type === "percentage") {

@@ -9,6 +9,8 @@ import Promotion from "../models/Promotion.js";
 import SellerListing from "../models/SellerListing.js";
 import { connection } from "../config/db.js";
 import { invalidateRenderPromotionCache } from "../utils/render-promotions.js";
+import { invalidatePromotionCollectionCache } from "../utils/promotion-membership.js";
+import { syncPromotionProductRefs } from "../utils/promotion-sync.js";
 import { revalidateClientTags } from "../utils/revalidate-client.js";
 
 function storeObjectId(req: Request): mongoose.Types.ObjectId {
@@ -151,6 +153,8 @@ export async function createMyStoreCollection(
       order: Math.max(0, Number(req.body?.order) || 0),
       ctaStyle: "none",
     });
+    invalidatePromotionCollectionCache();
+    invalidateRenderPromotionCache();
     res.status(201).json({ data: collection.toObject() });
   } catch (error: any) {
     if (error?.code === 11000) {
@@ -197,6 +201,8 @@ export async function updateMyStoreCollection(
     }
     throw error;
   }
+  invalidatePromotionCollectionCache();
+  invalidateRenderPromotionCache();
   res.json({ data: collection.toObject() });
 }
 
@@ -214,6 +220,8 @@ export async function deleteMyStoreCollection(
     storeId: storeObjectId(req),
   });
   if (!deleted) throw new AppError("Collection not found.", 404);
+  invalidatePromotionCollectionCache();
+  invalidateRenderPromotionCache();
   res.json({ data: { success: true } });
 }
 
@@ -284,12 +292,13 @@ function readPromotionInput(body: any) {
 
 function sellerPromotionScope(productIds: string[]): any {
   return {
-    appliesTo: "products",
+    appliesTo: "selected",
     match: "all",
     rules: [],
     productIds: productIds.map((id) => new mongoose.Types.ObjectId(id)),
     categoryIds: [],
     brandIds: [],
+    collectionIds: [],
     excludeProductIds: [],
   };
 }
@@ -315,7 +324,6 @@ export async function createMyStorePromotion(
       endDate: input.endDate,
       isActive: true,
       priority: 0,
-      offerId: null,
       promotionType: {
         name: details.label,
         code: input.calculationType,
@@ -334,6 +342,7 @@ export async function createMyStorePromotion(
       stackable: false,
       exclusiveWith: [],
     } as any);
+    await syncPromotionProductRefs(promotion._id, promotion.scope.productIds);
     invalidateRenderPromotionCache();
     void revalidateClientTags(["blocks", "promotions", "products"]);
     res.status(201).json({ data: promotion.toObject() });
@@ -401,6 +410,7 @@ export async function updateMyStorePromotion(
     }
     throw error;
   }
+  await syncPromotionProductRefs(promotion._id, promotion.scope.productIds);
   invalidateRenderPromotionCache();
   void revalidateClientTags(["blocks", "promotions", "products"]);
   res.json({ data: promotion.toObject() });

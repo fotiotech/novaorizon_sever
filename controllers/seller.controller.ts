@@ -709,7 +709,7 @@ export async function submitSellerProductEditRequest(req: Request, res: Response
         const code = String(field.code ?? "");
         if (!code) continue;
         const key = formKey(code);
-        if (["promotions", "offerIds", "carrier", "price", "listPrice", "quantity", "lowStockThreshold"].includes(key)) continue;
+        if (["promotions", "offerIds", "promotionIds", "carrier", "price", "listPrice", "quantity", "lowStockThreshold"].includes(key)) continue;
         allowed.add(code);
         allowed.add(key);
         if (field.isVariant === true || field.isVariantAttribute === true || groupCode === "productcode") {

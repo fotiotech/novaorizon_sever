@@ -4,6 +4,7 @@ export interface IPromotionProperty {
   _id?: Types.ObjectId;
   code: string;
   name: string;
+  displayLabel?: string | null;
   description?: string | null;
   type:
     | "text"
@@ -68,25 +69,25 @@ export interface IPromotionRule {
 }
 
 export interface IPromotionScope {
-  appliesTo: "all" | "products" | "categories" | "brands" | "rules";
-  /** AND / OR across rules. */
+  appliesTo: "all" | "selected";
+  /** AND / OR between product conditions inside the rule group. */
   match: "all" | "any";
   rules: IPromotionRule[];
   productIds: Types.ObjectId[];
   categoryIds: Types.ObjectId[];
   brandIds: Types.ObjectId[];
+  collectionIds: Types.ObjectId[];
   excludeProductIds: Types.ObjectId[];
 }
 
 export interface IPromotion {
-  /** Null/absent for platform-wide promotions; set for store-managed offers. */
+  /** Null/absent for platform-wide promotions; set for store-managed promotions. */
   storeId?: Types.ObjectId | null;
-  /** Reusable offer this promotion is built from (optional). */
-  offerId?: Types.ObjectId | null;
   promotionType: IPromotionType;
   scope: IPromotionScope;
   propertyValues: Map<string, any>;
   name: string;
+  displayLabel?: string | null;
   description?: string | null;
   imageUrl?: string | null;
   code?: string | null;
@@ -119,6 +120,7 @@ const PromotionPropertySchema = new Schema(
   {
     code: { type: String, required: true, trim: true },
     name: { type: String, required: true, trim: true },
+    displayLabel: { type: String, trim: true, default: null },
     description: { type: String, trim: true, default: null },
     type: {
       type: String,
@@ -181,7 +183,7 @@ const PromotionScopeSchema = new Schema(
   {
     appliesTo: {
       type: String,
-      enum: ["all", "products", "categories", "brands", "rules"],
+      enum: ["all", "selected"],
       default: "all",
     },
     match: { type: String, enum: ["all", "any"], default: "all" },
@@ -210,6 +212,7 @@ const PromotionScopeSchema = new Schema(
     productIds: [{ type: Schema.Types.ObjectId, ref: "Product" }],
     categoryIds: [{ type: Schema.Types.ObjectId, ref: "Category" }],
     brandIds: [{ type: Schema.Types.ObjectId, ref: "Brand" }],
+    collectionIds: [{ type: Schema.Types.ObjectId, ref: "Collection" }],
     excludeProductIds: [{ type: Schema.Types.ObjectId, ref: "Product" }],
   },
   { _id: false },
@@ -218,11 +221,11 @@ const PromotionScopeSchema = new Schema(
 const PromotionSchema = new Schema<IPromotion, PromotionModel>(
   {
     storeId: { type: Schema.Types.ObjectId, ref: "Store", default: undefined, index: true },
-    offerId: { type: Schema.Types.ObjectId, ref: "Offer", default: null },
     promotionType: { type: PromotionTypeSchema, required: true },
     scope: { type: PromotionScopeSchema, default: () => ({}) },
     propertyValues: { type: Map, of: Schema.Types.Mixed, default: {} },
     name: { type: String, required: true, trim: true },
+    displayLabel: { type: String, trim: true, default: null },
     description: { type: String, trim: true, default: null },
     imageUrl: { type: String, trim: true, default: null },
     code: {
@@ -256,7 +259,6 @@ const PromotionSchema = new Schema<IPromotion, PromotionModel>(
 );
 
 PromotionSchema.index({ isActive: 1, startDate: 1, endDate: 1 });
-PromotionSchema.index({ offerId: 1 });
 PromotionSchema.index({ "promotionType.calculationType": 1 });
 PromotionSchema.index({ "scope.appliesTo": 1, "scope.productIds": 1 });
 PromotionSchema.index({ storeId: 1, isActive: 1, startDate: 1, endDate: 1 });

@@ -76,8 +76,8 @@ export interface IProduct {
   variants: IVariant[];
   carrier?: Types.ObjectId | null;
   relatedProducts: IRelatedProduct[];
-  /** Active offers that include this product (synced by the offer service). */
-  offerIds: Types.ObjectId[];
+  /** Promotions explicitly targeting this product; scope remains canonical. */
+  promotionIds: Types.ObjectId[];
   reviewsRatings: IReview[];
   /** Cached review aggregate, refreshed on save. */
   ratingAverage: number;
@@ -174,7 +174,7 @@ const ProductSchema = new Schema(
       ],
       default: [],
     },
-    offerIds: [{ type: Schema.Types.ObjectId, ref: "Offer" }],
+    promotionIds: [{ type: Schema.Types.ObjectId, ref: "Promotion" }],
     reviewsRatings: { type: [ReviewSchema], default: [] },
     ratingAverage: { type: Number, default: 0, min: 0, max: 5 },
     ratingCount: { type: Number, default: 0, min: 0 },
@@ -282,7 +282,7 @@ ProductSchema.index({ isTrending: 1, trendingRank: 1 });
 ProductSchema.index({ isBestseller: 1, bestsellerRank: 1 });
 ProductSchema.index({ isFeatured: 1, createdAt: -1 });
 ProductSchema.index({ newArrival: 1, createdAt: -1 });
-ProductSchema.index({ offerIds: 1 });
+ProductSchema.index({ promotionIds: 1 });
 ProductSchema.index({ ratingAverage: -1, ratingCount: -1 });
 ProductSchema.index({ "stats.purchases": -1 });
 

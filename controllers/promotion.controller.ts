@@ -1,7 +1,6 @@
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import Promotion from "../models/Promotion.js";
-import Offer from "../models/Offer.js";
 import PromotionUsage from "../models/PromotionUsage.js";
 import CustomerGroup from "../models/CustomerGroup.js";
 import Product from "../models/Product.js";
@@ -13,6 +12,7 @@ import { AppError, ValidationError } from "../middleware/error.middleware.js";
 import { CALC_FIELDS } from "../config/calc-fields.js";
 import { invalidateRenderPromotionCache } from "../utils/render-promotions.js";
 import { revalidateClientTags } from "../utils/revalidate-client.js";
+import { syncPromotionProductRefs } from "../utils/promotion-sync.js";
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
@@ -30,6 +30,7 @@ function buildPropertySnapshot(calculationType: string) {
     name: d.name,
     type: d.type,
     isRequired: d.isRequired ?? false,
+    isMultiple: d.type === "multi-select",
     options: d.options ?? [],
     defaultValue: d.defaultValue,
     validation: d.validation,
@@ -65,18 +66,15 @@ function normalizeRules(raw: any): { field: string; operator: string; value: any
 
 function normalizeScope(scope: any) {
   const raw = String(scope?.appliesTo ?? "all");
-  const appliesTo = (["all", "products", "categories", "brands", "rules"].includes(
-    raw,
-  )
-    ? raw
-    : "all") as "all" | "products" | "categories" | "brands" | "rules";
+  const appliesTo = raw === "all" ? "all" : "selected";
   return {
     appliesTo,
     match: (scope?.match === "any" ? "any" : "all") as "all" | "any",
-    rules: appliesTo === "rules" ? normalizeRules(scope?.rules) : [],
-    productIds: appliesTo === "products" ? (scope?.productIds ?? []) : [],
-    categoryIds: appliesTo === "categories" ? (scope?.categoryIds ?? []) : [],
-    brandIds: appliesTo === "brands" ? (scope?.brandIds ?? []) : [],
+    rules: appliesTo === "selected" ? normalizeRules(scope?.rules) : [],
+    productIds: appliesTo === "selected" ? (scope?.productIds ?? []) : [],
+    categoryIds: appliesTo === "selected" ? (scope?.categoryIds ?? []) : [],
+    brandIds: appliesTo === "selected" ? (scope?.brandIds ?? []) : [],
+    collectionIds: appliesTo === "selected" ? (scope?.collectionIds ?? []) : [],
     excludeProductIds: scope?.excludeProductIds ?? [],
   };
 }
@@ -92,10 +90,15 @@ export async function previewPromotionRules(
   const rules = normalizeRules(body.rules);
   const match = body.match === "any" ? "any" : "all";
 
-  let offer: any = null;
-  if (body.offerId && isValidId(String(body.offerId))) {
-    offer = await Offer.findById(String(body.offerId)).lean();
-  }
+  const promotionInput = body.promotion ?? body;
+  const calculationType = String(
+    promotionInput.promotionType?.calculationType ?? promotionInput.calculationType ?? "percentage",
+  );
+  const promotion = {
+    name: String(promotionInput.name ?? ""),
+    promotionType: { calculationType },
+    propertyValues: promotionInput.propertyValues ?? {},
+  };
 
   const limit = 2000;
   const products: any[] = await Product.find({ status: "active" })
@@ -107,7 +110,7 @@ export async function previewPromotionRules(
 
   const { matchesPromotionRules } = await import("../utils/promotion-rules.js");
   const matched = products.filter((product) =>
-    matchesPromotionRules(product, rules, match, { offer }),
+    matchesPromotionRules(product, rules, match, { promotion }),
   );
 
   res.json({
@@ -138,7 +141,6 @@ export async function getPromotionOptions(
     products,
     categories,
     brands,
-    offers,
     collections,
   ] = await Promise.all([
       CustomerGroup.find().lean(),
@@ -149,10 +151,6 @@ export async function getPromotionOptions(
         .lean(),
       Category.find().select("name _id slug").sort({ name: 1 }).lean(),
       Brand.find().select("name _id url_slug").sort({ name: 1 }).lean(),
-      Offer.find({ isActive: { $ne: false } })
-        .select("name type discountValue conditions.endDate isActive")
-        .sort({ createdAt: -1 })
-        .lean(),
       Collection.find({ storeId: { $exists: false } }).select("name _id").sort({ name: 1 }).lean(),
     ]);
 
@@ -184,78 +182,12 @@ export async function getPromotionOptions(
         label: b.name,
         sublabel: b.url_slug ?? undefined,
       })),
-      offers: offers.map((o: any) => ({
-        value: o._id.toString(),
-        label: o.name,
-        sublabel: o.type,
-      })),
       collections: collections.map((c: any) => ({
         value: c._id.toString(),
         label: c.name,
       })),
     },
   });
-}
-
-function offerToPromotionType(offer: any): {
-  name: string;
-  code?: string;
-  description?: string | null;
-  calculationType: any;
-  properties: any[];
-  isActive: boolean;
-} {
-  const map: Record<string, string> = {
-    percentage: "percentage",
-    fixed: "fixed_amount",
-    bogo: "buy_x_get_y",
-    free_shipping: "free_shipping",
-    bundle: "bundle_discount",
-  };
-  const calculationType = map[offer.type] ?? "percentage";
-  return {
-    name: offer.name,
-    code: offer.type,
-    description: offer.description ?? null,
-    calculationType,
-    properties: buildPropertySnapshot(calculationType),
-    isActive: offer.isActive !== false,
-  };
-}
-
-function offerPropertyValues(offer: any): Record<string, any> {
-  switch (offer.type) {
-    case "percentage":
-      return { percentage: Number(offer.discountValue) || 0 };
-    case "fixed":
-      return { amount: Number(offer.discountValue) || 0 };
-    case "bogo":
-      return {
-        buyQuantity: Number(offer.buyQuantity) || 1,
-        getQuantity: Number(offer.getQuantity) || 1,
-      };
-    case "bundle":
-      return {
-        discountAmount: Number(offer.discountValue) || 0,
-        bundleQuantity: Number(offer.bundleQuantity) || 1,
-        productIds: (offer.conditions?.eligibleProducts ?? []).map(String),
-      };
-    default:
-      return {};
-  }
-}
-
-async function loadOfferType(offerId: string) {
-  if (!isValidId(offerId)) {
-    throw new ValidationError({ offerId: ["Invalid offer ID"] });
-  }
-  const offer = await Offer.findById(offerId).lean();
-  if (!offer) throw new ValidationError({ offerId: ["Offer not found"] });
-  return {
-    offer,
-    promotionType: offerToPromotionType(offer),
-    propertyValues: offerPropertyValues(offer),
-  };
 }
 
 /* -------------------------------- CRUD ---------------------------------- */
@@ -266,35 +198,42 @@ export async function createPromotion(
 ): Promise<void> {
   await connection();
   const data = req.body ?? {};
-
-  if (!data.offerId) {
-    throw new ValidationError({ offerId: ["Select an offer"] });
+  const calculationType = String(data.calculationType ?? "");
+  if (!Object.hasOwn(CALC_FIELDS, calculationType)) {
+    throw new ValidationError({ calculationType: ["Choose a supported promotion type"] });
   }
-
-  const loaded = await loadOfferType(String(data.offerId));
-  const offerId = String(data.offerId);
-  const promotionType = loaded.promotionType;
-  const offerValues = loaded.propertyValues;
+  if (!String(data.name ?? "").trim()) {
+    throw new ValidationError({ name: ["Promotion name is required"] });
+  }
+  const startDate = new Date(data.startDate);
+  const endDate = new Date(data.endDate);
+  if (!Number.isFinite(startDate.getTime()) || !Number.isFinite(endDate.getTime()) || endDate <= startDate) {
+    throw new ValidationError({ dates: ["The end date must be after the start date"] });
+  }
+  const propertyValues = Object.fromEntries(
+    Object.entries(data.propertyValues ?? {}).filter(([, value]) => value !== undefined && value !== null && value !== ""),
+  );
+  const promotionType = {
+    name: calculationType.replace(/_/g, " "),
+    code: calculationType,
+    description: null,
+    calculationType,
+    properties: buildPropertySnapshot(calculationType),
+    isActive: true,
+  };
 
   const payload = {
-    name: data.name,
-    description: data.description,
+    name: String(data.name).trim(),
+    description: data.description ?? null,
     imageUrl: data.imageUrl || undefined,
     code: data.code?.trim().toUpperCase() || undefined,
-    startDate: new Date(data.startDate),
-    endDate: new Date(data.endDate),
+    startDate,
+    endDate,
     isActive: data.isActive ?? true,
     priority: data.priority ?? 0,
-    offerId,
     promotionType,
     scope: normalizeScope(data.scope) as any,
-    propertyValues: new Map(
-      Object.entries(
-        Object.keys(data.propertyValues ?? {}).length > 0
-          ? data.propertyValues
-          : offerValues,
-      ).filter(([, v]) => v !== undefined && v !== null && v !== ""),
-    ),
+    propertyValues: new Map(Object.entries(propertyValues)),
     customerEligibility: {
       allCustomers: data.customerEligibility?.allCustomers ?? true,
       customerGroupIds: data.customerEligibility?.customerGroupIds ?? [],
@@ -311,6 +250,7 @@ export async function createPromotion(
 
   try {
     const promotion = await Promotion.create(payload);
+    await syncPromotionProductRefs(promotion._id, promotion.scope.productIds);
     invalidateRenderPromotionCache();
     void revalidateClientTags(["blocks", "promotions"]);
     res.status(201).json({ success: true, data: promotion.toObject() });
@@ -334,56 +274,27 @@ export async function updatePromotion(
   const data = req.body ?? {};
   const existing: any = await Promotion.findOne({ _id: id, storeId: { $exists: false } }).lean();
   if (!existing) throw new AppError("Promotion not found", 404);
-
-  let offerPromotionType: any = null;
-  let offerValues: Record<string, any> = {};
-  if (data.offerId) {
-    const loaded = await loadOfferType(String(data.offerId));
-    offerPromotionType = loaded.promotionType;
-    offerValues = loaded.propertyValues;
-  }
-
   const calculationType =
     data.calculationType ?? existing.promotionType?.calculationType;
-  const typeChanged =
-    data.calculationType &&
-    data.calculationType !== existing.promotionType?.calculationType;
-
-  const promotionType = offerPromotionType
-    ? offerPromotionType
-    : typeChanged
-    ? {
-        name: data.name ?? existing.name,
-        code: data.code ?? existing.code,
-        description: data.description ?? existing.promotionType?.description,
-        calculationType,
-        properties: buildPropertySnapshot(calculationType),
-        isActive: true,
-      }
-    : {
-        ...existing.promotionType,
-        name: data.name ?? existing.promotionType?.name,
-      };
+  if (!Object.hasOwn(CALC_FIELDS, String(calculationType))) {
+    throw new ValidationError({ calculationType: ["Choose a supported promotion type"] });
+  }
 
   const update: any = {
-    ...(data.offerId
-      ? {
-          propertyValues: new Map(
-            Object.entries(offerValues).filter(
-              ([, v]) => v !== undefined && v !== null && v !== "",
-            ),
-          ),
-        }
-      : {}),
-    offerId:
-      data.offerId !== undefined ? data.offerId || null : existing.offerId ?? null,
     name: data.name ?? existing.name,
     description: data.description ?? existing.description,
     startDate: data.startDate ? new Date(data.startDate) : existing.startDate,
     endDate: data.endDate ? new Date(data.endDate) : existing.endDate,
     isActive: data.isActive ?? existing.isActive,
     priority: data.priority ?? existing.priority,
-    promotionType,
+    promotionType: {
+      ...(existing.promotionType ?? {}),
+      name: String(calculationType).replace(/_/g, " "),
+      code: calculationType,
+      calculationType,
+      properties: buildPropertySnapshot(String(calculationType)),
+      isActive: true,
+    },
     customerEligibility:
       data.customerEligibility ?? existing.customerEligibility,
     usageLimits: data.usageLimits ?? existing.usageLimits,
@@ -402,6 +313,15 @@ export async function updatePromotion(
       ),
     );
   }
+  if (data.calculationType && data.calculationType !== existing.promotionType?.calculationType && data.propertyValues === undefined) {
+    update.propertyValues = new Map(
+      Object.entries(Object.fromEntries(
+        (CALC_FIELDS[String(data.calculationType)] ?? [])
+          .filter((field) => field.defaultValue !== undefined)
+          .map((field) => [field.code, field.defaultValue]),
+      )),
+    );
+  }
 
   try {
     const updated = await Promotion.findOneAndUpdate(
@@ -410,6 +330,7 @@ export async function updatePromotion(
       { new: true, runValidators: true },
     ).lean();
     if (!updated) throw new AppError("Promotion not found", 404);
+    await syncPromotionProductRefs(updated._id, updated.scope?.productIds ?? []);
     invalidateRenderPromotionCache();
     void revalidateClientTags(["blocks", "promotions"]);
     res.json({ success: true, data: updated });
@@ -440,6 +361,7 @@ export async function deletePromotion(
 
   const result = await Promotion.findOneAndDelete({ _id: id, storeId: { $exists: false } }).lean();
   if (!result) throw new AppError("Promotion not found", 404);
+  await syncPromotionProductRefs(result._id, []);
   invalidateRenderPromotionCache();
   void revalidateClientTags(["blocks", "promotions"]);
   res.json({ success: true });
@@ -457,6 +379,7 @@ export async function getPromotion(req: Request, res: Response): Promise<void> {
     .populate("scope.productIds")
     .populate("scope.categoryIds")
     .populate("scope.brandIds")
+    .populate("scope.collectionIds")
     .populate("scope.excludeProductIds")
     .lean();
 
@@ -478,90 +401,4 @@ export async function listPromotions(
   ]);
 
   res.json({ data: { data, total, limit, skip } });
-}
-
-/* ----------------------- product-side scope sync ------------------------ */
-
-export async function getSelectablePromotions(
-  _req: Request,
-  res: Response,
-): Promise<void> {
-  await connection();
-  const promotions = await Promotion.find({ storeId: { $exists: false }, "scope.appliesTo": "products" })
-    .select("name code isActive promotionType.calculationType")
-    .sort({ createdAt: -1 })
-    .lean();
-
-  res.json({
-    data: promotions.map((p: any) => ({
-      value: p._id.toString(),
-      label: p.name,
-      sublabel: p.code ?? undefined,
-      badge: p.promotionType?.calculationType ?? undefined,
-      inactive: p.isActive === false,
-    })),
-  });
-}
-
-export async function getProductPromotions(
-  req: Request,
-  res: Response,
-): Promise<void> {
-  const productId = param(req, "productId");
-  await connection();
-  if (!isValidId(productId)) {
-    res.json({ data: [] });
-    return;
-  }
-
-  const promotions = await Promotion.find({
-    storeId: { $exists: false },
-    "scope.appliesTo": "products",
-    "scope.productIds": productId,
-  })
-    .select("_id")
-    .lean();
-
-  res.json({ data: promotions.map((p: any) => p._id.toString()) });
-}
-
-export async function syncProductPromotions(
-  req: Request,
-  res: Response,
-): Promise<void> {
-  const productId = param(req, "productId");
-  await connection();
-  if (!isValidId(productId))
-    throw new ValidationError({ productId: ["Invalid product ID"] });
-
-  const promotionIds = Array.isArray(req.body?.promotionIds)
-    ? req.body.promotionIds
-    : [];
-  const validIds = promotionIds.filter(
-    (id: any) => typeof id === "string" && isValidId(id),
-  );
-
-  await Promotion.updateMany(
-    {
-      storeId: { $exists: false },
-      "scope.appliesTo": "products",
-      "scope.productIds": productId,
-      _id: { $nin: validIds },
-    },
-    { $pull: { "scope.productIds": productId } },
-  );
-
-  if (validIds.length > 0) {
-    await Promotion.updateMany(
-      {
-        storeId: { $exists: false },
-        _id: { $in: validIds },
-        "scope.appliesTo": "products",
-        "scope.productIds": { $ne: productId },
-      },
-      { $addToSet: { "scope.productIds": productId } },
-    );
-  }
-
-  res.json({ success: true });
 }

@@ -8,7 +8,6 @@ import ProductEditRequest from "../models/ProductEditRequest.js";
 import "../models/Brand.js";
 import Category from "../models/Category.js";
 import { connection } from "../config/db.js";
-import { syncProductOffers } from "../utils/offer-sync.js";
 import {
   resolveRenderPricing,
   resolveRenderPromotions,
@@ -1225,12 +1224,6 @@ export async function createProduct(
   if (!product)
     throw new AppError("Failed to create product (no document returned)", 500);
 
-  if (Array.isArray(req.body?.offerIds)) {
-    await syncProductOffers(product._id, req.body.offerIds).catch((err) =>
-      console.error("[offers] product offer sync failed", err),
-    );
-  }
-
   res.status(201).json({
     success: true,
     data: {
@@ -1285,12 +1278,6 @@ export async function updateProduct(
     { new: true, runValidators: true },
   );
   if (!product) throw new AppError("Product not found", 404);
-
-  if (Array.isArray(req.body?.offerIds)) {
-    await syncProductOffers(product._id, req.body.offerIds).catch((err) =>
-      console.error("[offers] product offer sync failed", err),
-    );
-  }
 
   res.json({ success: true, data: serialize(product) });
 }

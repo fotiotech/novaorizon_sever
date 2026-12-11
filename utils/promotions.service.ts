@@ -4,10 +4,9 @@
 import { connection } from "../config/db.js";
 import Promotion from "../models/Promotion.js";
 import Product from "../models/Product.js";
-import Offer from "../models/Offer.js";
 import SellerListing from "../models/SellerListing.js";
 import { promotionMatchesProduct } from "./promotion-rules.js";
-import { attachOfferCollectionMembership } from "./offer-membership.js";
+import { attachPromotionCollectionMembership } from "./promotion-membership.js";
 import PromotionUsage from "../models/PromotionUsage.js";
 import mongoose from "mongoose";
 
@@ -179,6 +178,8 @@ function itemInScope(item: CartItem, scope: any): boolean {
     return item.brandId != null && ids.has(String(item.brandId));
   }
 
+  if (appliesTo === "selected" || appliesTo === "rules") return false;
+
   return true;
 }
 
@@ -189,7 +190,6 @@ function buildScopedCart(
   cart: Cart,
   promotion: any,
   products?: Map<string, any>,
-  offer?: any,
 ): Cart {
   if (promotion?.storeId) {
     const storeId = String(promotion.storeId);
@@ -200,16 +200,13 @@ function buildScopedCart(
       subtotal: cart.items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0),
     };
   }
-  const scope = promotion?.scope;
-  if (!scope || !scope.appliesTo || scope.appliesTo === "all") return cart;
-
-  const excluded = toIdSet(scope.excludeProductIds);
-
+  const scope = promotion?.scope ?? EMPTY_SCOPE;
+  if (scope.appliesTo === "all" && toIdSet(scope.excludeProductIds).size === 0) return cart;
   const items = cart.items.filter((i) => {
-    if (excluded.has(String(i.productId))) return false;
-    if (scope.appliesTo === "rules") {
-      const product = products?.get(String(i.productId));
-      return !!product && promotionMatchesProduct(product, promotion, offer);
+    const product = products?.get(String(i.productId));
+    if (product) return promotionMatchesProduct(product, promotion);
+    if (scope.appliesTo === "all") {
+      return !toIdSet(scope.excludeProductIds).has(String(i.productId));
     }
     return itemInScope(i, scope);
   });
@@ -279,7 +276,9 @@ function scopeMismatchReason(promotion: any): string {
     case "categories":
       return "This code applies to specific categories that aren't in your cart";
     case "brands":
-      return "This code applies to specific brands that aren't in your cart";
+    case "selected":
+    case "rules":
+      return "Your cart does not contain eligible products for this promotion";
     default:
       return "This code isn't valid for the items in your cart";
   }
@@ -430,19 +429,15 @@ export function calculateDiscount(
   }
 }
 
-function labelFor(promotion: any, offer?: any): string {
+function labelFor(promotion: any): string {
   const calcType = promotion?.promotionType?.calculationType;
   switch (calcType) {
     case "percentage": {
-      const pct = Number(
-        offer?.discountValue ?? prop(promotion, "percentage", 0),
-      );
+      const pct = Number(prop(promotion, "percentage", 0));
       return `${pct}% off`;
     }
     case "fixed_amount": {
-      const amt = Number(
-        offer?.discountValue ?? prop(promotion, "amount", 0),
-      );
+      const amt = Number(prop(promotion, "amount", 0));
       return `${amt} off`;
     }
     case "buy_x_get_y": {
@@ -568,14 +563,13 @@ function resolveConflicts(candidates: ApplicablePromotion[]): {
 async function hydrateScopeDocs(
   cart: Cart,
   promotions: any[],
-): Promise<{ products: Map<string, any>; offers: Map<string, any> }> {
+): Promise<{ products: Map<string, any> }> {
   const products = new Map<string, any>();
-  const offers = new Map<string, any>();
-
-  const rulesMode = promotions.some(
-    (p) => p.scope?.appliesTo === "rules",
-  );
-  if (rulesMode) {
+  const needsProductDocs = promotions.some((promotion) => {
+    const scope = promotion.scope ?? {};
+    return scope.appliesTo !== "all" || (scope.excludeProductIds?.length ?? 0) > 0;
+  });
+  if (needsProductDocs) {
     const ids = [...new Set(cart.items.map((i) => String(i.productId)))].filter(
       (id) => isValidObjectId(id),
     );
@@ -584,21 +578,8 @@ async function hydrateScopeDocs(
       for (const doc of docs) products.set(String(doc._id), doc);
     }
   }
-
-  const offerIds = [
-    ...new Set(
-      promotions
-        .map((p) => (p.offerId ? String(p.offerId) : null))
-        .filter(Boolean) as string[],
-    ),
-  ].filter((id) => isValidObjectId(id));
-  if (offerIds.length > 0) {
-    const docs: any[] = await Offer.find({ _id: { $in: offerIds } }).lean();
-    await attachOfferCollectionMembership(docs);
-    for (const doc of docs) offers.set(String(doc._id), doc);
-  }
-
-  return { products, offers };
+  await attachPromotionCollectionMembership(promotions);
+  return { products };
 }
 
 export async function getApplicablePromotions(
@@ -624,7 +605,7 @@ export async function getApplicablePromotions(
   };
 
   const promotions = await Promotion.find(query).lean();
-  const { products, offers } = await hydrateScopeDocs(
+  const { products } = await hydrateScopeDocs(
     cart,
     promotions as any[],
   );
@@ -642,8 +623,7 @@ export async function getApplicablePromotions(
 
     // Then narrow to the items this promotion can actually discount.
     // A non-"all" scope that matches nothing gates the promotion out.
-    const offer = p.offerId ? offers.get(String(p.offerId)) : undefined;
-    const scopedCart = buildScopedCart(cart, p, products, offer);
+    const scopedCart = buildScopedCart(cart, p, products);
     if (scopedCart.items.length === 0) continue;
 
     const scopeCtx = buildScopeContext(cart, scopedCart);
@@ -658,10 +638,9 @@ export async function getApplicablePromotions(
       icon: p.promotionType?.icon ?? null,
       priority: p.priority ?? 0,
       stackable: !!p.stackable,
-      calculationType:
-        offer?.type ?? p.promotionType?.calculationType,
+      calculationType: p.promotionType?.calculationType,
       discount,
-      label: labelFor(p, offer),
+      label: labelFor(p),
       requiresCode: !!p.code,
       ...(p.storeId ? { storeId: String(p.storeId) } : {}),
     });
@@ -747,11 +726,8 @@ export async function validatePromotionCode(
 
   // Scope gate — a code for a scoped promotion can't be applied to a cart
   // that doesn't contain any matching item (rules need product docs).
-  const { products, offers } = await hydrateScopeDocs(cart, [promotion]);
-  const offer = promotion.offerId
-    ? offers.get(String(promotion.offerId))
-    : undefined;
-  const scopedCart = buildScopedCart(cart, promotion, products, offer);
+  const { products } = await hydrateScopeDocs(cart, [promotion]);
+  const scopedCart = buildScopedCart(cart, promotion, products);
   if (scopedCart.items.length === 0) {
     return { ok: false, reason: scopeMismatchReason(promotion) };
   }
@@ -780,10 +756,9 @@ export async function validatePromotionCode(
       icon: promotion.promotionType?.icon ?? null,
       priority: promotion.priority ?? 0,
       stackable: !!promotion.stackable,
-      calculationType:
-        offer?.type ?? promotion.promotionType?.calculationType,
+      calculationType: promotion.promotionType?.calculationType,
       discount,
-      label: labelFor(promotion, offer),
+      label: labelFor(promotion),
       requiresCode: true,
       ...(promotion.storeId ? { storeId: String(promotion.storeId) } : {}),
     },

@@ -16,7 +16,11 @@ import { getRecommendationResolver } from "../utils/recommendation-resolvers.js"
 import { deleteS3Object } from "../utils/s3.js";
 import { connection } from "../config/db.js";
 import { normalizeContentItem } from "../utils/content-resolve.js";
-import { decorateItemsWithPromotions } from "../utils/render-promotions.js";
+import {
+  decorateItemsWithPromotions,
+  invalidateRenderPromotionCache,
+} from "../utils/render-promotions.js";
+import { invalidatePromotionCollectionCache } from "../utils/promotion-membership.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
 
 function param(req: Request, key: string): string {
@@ -287,6 +291,8 @@ export async function createCollection(
     ...cta,
   });
   await doc.save();
+  invalidatePromotionCollectionCache();
+  invalidateRenderPromotionCache();
   res.status(201).json({ success: true, data: doc.toObject() });
 }
 
@@ -382,6 +388,8 @@ export async function updateCollection(
     ...cta,
   });
   await existing.save();
+  invalidatePromotionCollectionCache();
+  invalidateRenderPromotionCache();
   res.json({ success: true, data: existing.toObject() });
 }
 
@@ -410,6 +418,8 @@ export async function deleteCollection(
   await connection();
   const doc = await Collection.findOneAndDelete({ _id: id, storeId: { $exists: false } });
   if (!doc) throw new AppError("Collection not found", 404);
+  invalidatePromotionCollectionCache();
+  invalidateRenderPromotionCache();
   res.json({ success: true });
 }
 

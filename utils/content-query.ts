@@ -103,18 +103,33 @@ export function buildProductQueryFromScope(scope: any): Record<string, any> {
   const toIds = (arr: any[] | undefined) =>
     (arr ?? []).map((id) => new mongoose.Types.ObjectId(String(id)));
 
-  switch (appliesTo) {
-    case "products":
-      query._id = { $in: toIds(scope?.productIds) };
-      break;
-    case "categories":
-      query.categoryId = { $in: toIds(scope?.categoryIds) };
-      break;
-    case "brands":
-      query.brand = { $in: toIds(scope?.brandIds) };
-      break;
-    default:
-      break;
+  const parts: Record<string, any>[] = [];
+  if (appliesTo === "products" || appliesTo === "selected") {
+    const ids = toIds(scope?.productIds);
+    if (ids.length) parts.push({ _id: { $in: ids } });
+  }
+  if (appliesTo === "categories" || appliesTo === "selected") {
+    const ids = toIds(scope?.categoryIds);
+    if (ids.length) parts.push({ categoryId: { $in: ids } });
+  }
+  if (appliesTo === "brands" || appliesTo === "selected") {
+    const ids = toIds(scope?.brandIds);
+    if (ids.length) parts.push({ brand: { $in: ids } });
+  }
+
+  // Rules and collection membership are resolved after loading candidates.
+  // Keep a broad candidate set when either inclusion method is present so
+  // static targets do not accidentally mask those dynamic matches.
+  const hasDynamicInclusion =
+    (scope?.rules?.length ?? 0) > 0 || (scope?.collectionIds?.length ?? 0) > 0;
+  if (appliesTo === "selected" && !hasDynamicInclusion && parts.length > 0) {
+    query.$or = parts;
+  } else if (appliesTo === "products" && parts[0]) {
+    Object.assign(query, parts[0]);
+  } else if (appliesTo === "categories" && parts[0]) {
+    Object.assign(query, parts[0]);
+  } else if (appliesTo === "brands" && parts[0]) {
+    Object.assign(query, parts[0]);
   }
 
   const excludes = toIds(scope?.excludeProductIds);

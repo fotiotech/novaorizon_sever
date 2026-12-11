@@ -7,6 +7,7 @@ import type { BlockRefModel } from "../config/content.constants.js";
 
 export interface ResolveContext {
   userId?: string;
+  storeId?: string;
 }
 
 export interface NormalizedContentItem {
@@ -178,7 +179,10 @@ export async function resolveCollection(
   ctx: ResolveContext = {},
   limitOverride?: number,
 ): Promise<NormalizedContentItem[]> {
-  const collection: any = await Collection.findOne({ _id: collectionId, storeId: { $exists: false } }).lean();
+  const ownerScope = ctx.storeId && mongoose.Types.ObjectId.isValid(ctx.storeId)
+    ? { storeId: new mongoose.Types.ObjectId(ctx.storeId) }
+    : { storeId: { $exists: false } };
+  const collection: any = await Collection.findOne({ _id: collectionId, ...ownerScope }).lean();
   if (!collection || collection.status === "inactive") return [];
 
   const limit =

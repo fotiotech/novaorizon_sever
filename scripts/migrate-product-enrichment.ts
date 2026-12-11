@@ -2,7 +2,7 @@
  * Backfills the enriched Product fields introduced for merchandising:
  *   - ratingAverage / ratingCount from embedded reviews
  *   - stats counters (zeroed)
- *   - offerIds from active Offers' eligibleProducts
+ *   - promotionIds from active Promotions' explicitly selected products
  *
  *   npx tsx scripts/migrate-product-enrichment.ts          # dry run
  *   npx tsx scripts/migrate-product-enrichment.ts --apply
@@ -10,7 +10,7 @@
 import mongoose from "mongoose";
 import { connection } from "../config/db.js";
 import Product from "../models/Product.js";
-import Offer from "../models/Offer.js";
+import Promotion from "../models/Promotion.js";
 
 async function main() {
   const apply = process.argv.includes("--apply");
@@ -25,21 +25,21 @@ async function main() {
     },
   ]);
 
-  const offers: any[] = await Offer.find({ isActive: true })
-    .select("_id conditions.eligibleProducts")
+  const promotions: any[] = await Promotion.find({ isActive: true })
+    .select("_id scope.productIds")
     .lean();
 
-  const offerMap = new Map<string, mongoose.Types.ObjectId[]>();
-  for (const offer of offers) {
-    for (const productId of offer.conditions?.eligibleProducts ?? []) {
+  const promotionMap = new Map<string, mongoose.Types.ObjectId[]>();
+  for (const promotion of promotions) {
+    for (const productId of promotion.scope?.productIds ?? []) {
       const key = String(productId);
-      if (!offerMap.has(key)) offerMap.set(key, []);
-      offerMap.get(key)!.push(offer._id);
+      if (!promotionMap.has(key)) promotionMap.set(key, []);
+      promotionMap.get(key)!.push(promotion._id);
     }
   }
 
   console.log(
-    `Products with reviews: ${reviews.filter((r) => r.ratingCount > 0).length}. Products covered by offers: ${offerMap.size}.`,
+    `Products with reviews: ${reviews.filter((r) => r.ratingCount > 0).length}. Products covered by promotions: ${promotionMap.size}.`,
   );
 
   if (!apply) {
@@ -86,16 +86,16 @@ async function main() {
     },
   );
 
-  for (const [productId, ids] of offerMap) {
+  for (const [productId, ids] of promotionMap) {
     if (!mongoose.Types.ObjectId.isValid(productId)) continue;
     await Product.updateOne(
       { _id: productId },
-      { $addToSet: { offerIds: { $each: ids } } },
+      { $addToSet: { promotionIds: { $each: ids } } },
     );
   }
 
   console.log(
-    `Backfilled ${reviews.length} product rating(s) and ${offerMap.size} offer link(s).`,
+    `Backfilled ${reviews.length} product rating(s) and ${promotionMap.size} promotion link(s).`,
   );
   await mongoose.disconnect();
 }

@@ -16,7 +16,6 @@ import { healthRouter } from "./health.routes.js";
 import { inventoryRouter } from "./inventory.routes.js"; // ← new
 import { invoiceRouter } from "./invoice.routes.js"; // ← new
 import { newsletterRouter } from "./newsletter.routes.js"; // ← new
-import { offerRouter } from "./offer.routes.js"; // ← new
 import { orderRouter } from "./order.routes.js"; // ← new
 import { paymentMethodRouter } from "./payment-method.routes.js"; // ← new
 import { paymentSettingsRouter } from "./payment-settings.routes.js"; // ← new
@@ -85,7 +84,6 @@ apiRouter.use("/health", healthRouter);
 apiRouter.use("/inventory", inventoryRouter); // ← new
 apiRouter.use("/invoices", invoiceRouter); // ← new
 apiRouter.use("/newsletter", newsletterRouter); // ← new
-apiRouter.use("/offers", offerRouter); // ← new
 apiRouter.use("/orders", orderRouter); // ← new
 apiRouter.use("/payment-methods", paymentMethodRouter); // ← new
 apiRouter.use("/payment-settings", paymentSettingsRouter); // ← new

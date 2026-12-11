@@ -1,10 +1,6 @@
 /**
- * TODO: replace with the real CALC_FIELDS from
- * `app/lib/validation/calc-fields.ts`.
- *
- * Each entry defines the configurable fields that appear in the admin
- * promotion composer when a given calculation type is selected. Missing
- * an entry means the composer renders zero fields for that type.
+ * Backend promotion property definitions. Keep these codes and validation
+ * limits aligned with admin/src/app/lib/validation/calc-fields.ts.
  */
 export interface CalcFieldDef {
   code: string;
@@ -37,68 +33,69 @@ export interface CalcFieldDef {
 export const CALC_FIELDS: Record<string, CalcFieldDef[]> = {
   percentage: [
     {
-      code: "percent",
-      name: "Discount (%)",
+      code: "percentage",
+      name: "Percentage off",
       type: "number",
       isRequired: true,
-      validation: { min: 0, max: 100 },
+      validation: { min: 1, max: 100 },
     },
+    { code: "maxDiscount", name: "Maximum discount", type: "number" },
   ],
   fixed_amount: [
     {
       code: "amount",
-      name: "Discount amount",
+      name: "Amount off",
       type: "number",
       isRequired: true,
-      validation: { min: 0 },
+      validation: { min: 1 },
     },
+    { code: "minOrderAmount", name: "Minimum order amount", type: "number" },
   ],
   buy_x_get_y: [
     {
-      code: "buyQty",
+      code: "buyQuantity",
       name: "Buy quantity",
       type: "number",
       isRequired: true,
+      defaultValue: 1,
       validation: { min: 1 },
     },
     {
-      code: "getQty",
+      code: "getQuantity",
       name: "Get quantity",
       type: "number",
       isRequired: true,
+      defaultValue: 1,
       validation: { min: 1 },
     },
-    {
-      code: "discountOnY",
-      name: "Discount on Y (%)",
-      type: "number",
-      validation: { min: 0, max: 100 },
-      defaultValue: 100,
-    },
+    { code: "buyProductIds", name: "Buy these products", type: "multi-select", options: [] },
+    { code: "getProductIds", name: "Give these products", type: "multi-select", options: [] },
   ],
   free_shipping: [
-    {
-      code: "minSubtotal",
-      name: "Minimum subtotal",
-      type: "number",
-      isRequired: true,
-      validation: { min: 0 },
-    },
+    { code: "maxShippingCost", name: "Maximum shipping covered", type: "number" },
   ],
   bundle_discount: [
     {
-      code: "minItems",
-      name: "Minimum items",
+      code: "productIds",
+      name: "Bundle products",
+      type: "multi-select",
+      isRequired: true,
+      options: [],
+    },
+    {
+      code: "bundleQuantity",
+      name: "Quantity per product",
       type: "number",
       isRequired: true,
+      defaultValue: 1,
       validation: { min: 1 },
     },
     {
-      code: "percent",
-      name: "Discount (%)",
+      code: "discountAmount",
+      name: "Discount amount",
       type: "number",
       isRequired: true,
-      validation: { min: 0, max: 100 },
+      validation: { min: 1 },
     },
   ],
 };

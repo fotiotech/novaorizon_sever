@@ -8,7 +8,8 @@ import {
 import { getEntityConfig } from "./entity-registry.js";
 import { buildProductQueryFromScope } from "./content-query.js";
 import Product from "../models/Product.js";
-import Offer from "../models/Offer.js";
+import { attachPromotionCollectionMembership } from "./promotion-membership.js";
+import { promotionMatchesProduct } from "./promotion-rules.js";
 import { decorateItemsWithPromotions } from "./render-promotions.js";
 import {
   type BlockAnimation,
@@ -161,58 +162,61 @@ async function resolvePromotionSource(
   if (source.promotionMode === "self") {
     const item: any = normalizeContentItem(promo, "Promotion");
     if (!item.image) item.image = promo.imageUrl ?? null;
-
-    const offer: any = promo.offerId
-      ? await Offer.findById(promo.offerId).lean()
-      : null;
-    const type = offer?.type ?? promo.promotionType?.calculationType;
-    const value =
-      offer?.discountValue ?? promo.propertyValues?.percentage ?? null;
+    const propertyValues = promo.propertyValues instanceof Map
+      ? Object.fromEntries(promo.propertyValues)
+      : (promo.propertyValues ?? {});
+    const type = promo.promotionType?.calculationType;
+    const value = type === "percentage"
+      ? propertyValues.percentage
+      : type === "fixed_amount"
+        ? propertyValues.amount
+        : type === "bundle_discount"
+          ? propertyValues.discountAmount
+          : null;
     const label =
       type === "percentage"
         ? `${value ?? 0}% off`
-        : type === "fixed"
+        : type === "fixed_amount"
           ? `${value ?? 0} off`
-          : type === "bogo"
-            ? `Buy ${offer?.buyQuantity ?? 1} get ${offer?.getQuantity ?? 1}`
+          : type === "buy_x_get_y"
+            ? `Buy ${propertyValues.buyQuantity ?? 1} get ${propertyValues.getQuantity ?? 1}`
             : type === "free_shipping"
               ? "Free shipping"
-              : type === "bundle"
+              : type === "bundle_discount"
                 ? "Bundle discount"
                 : null;
 
-    item.badge = offer?.name ?? promo.name ?? null;
+    item.badge = promo.displayLabel ?? promo.name ?? null;
     item.subline = label;
     item.promotions = [
       {
         _id: String(promo._id),
         name: promo.name,
-        label: offer?.name ?? promo.name,
-        description: promo.description ?? offer?.description ?? null,
+        label: promo.displayLabel ?? promo.name,
+        displayLabel: promo.displayLabel ?? null,
+        description: promo.description ?? null,
         code: promo.code ?? null,
         calculationType: type ?? "percentage",
         discount: value ?? null,
-        offerId: promo.offerId ? String(promo.offerId) : null,
+        buyQuantity: propertyValues.buyQuantity ?? null,
+        getQuantity: propertyValues.getQuantity ?? null,
         startDate: promo.startDate ? new Date(promo.startDate).toISOString() : "",
         endDate: promo.endDate ? new Date(promo.endDate).toISOString() : "",
-        offer: offer
-          ? {
-              name: offer.name,
-              type: offer.type,
-              discountValue: offer.discountValue ?? null,
-              buyQuantity: offer.buyQuantity ?? null,
-              getQuantity: offer.getQuantity ?? null,
-              bundleQuantity: offer.bundleQuantity ?? null,
-            }
-          : null,
       },
     ];
     return [item];
   }
 
+  await attachPromotionCollectionMembership([promo]);
   const query = buildProductQueryFromScope(promo.scope);
-  const docs = await Product.find(query).limit(limit).lean();
-  return (docs as any[]).map((d) => normalizeContentItem(d, "Product"));
+  const docs = await Product.find({ status: "active", ...query })
+    .select("-embedding -embeddingText -embeddingModel")
+    .limit(Math.max(limit * 20, 2000))
+    .lean();
+  return docs
+    .filter((product: any) => promotionMatchesProduct(product, promo))
+    .slice(0, limit)
+    .map((product: any) => normalizeContentItem(product, "Product"));
 }
 
 async function resolveTabContent(
