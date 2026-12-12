@@ -50,8 +50,28 @@ export async function getAllShippings(
   res: Response,
 ): Promise<void> {
   await connection();
-  const shippings = await Shipping.find({}).lean();
-  res.json({ data: shippings });
+  const shippings = await Shipping.find({})
+    .populate("orderId", "orderNumber total orderStatus userId")
+    .populate("userId", "name email")
+    .sort({ createdAt: -1 })
+    .lean();
+  res.json({
+    data: shippings.map((shipment: any) => {
+      const order = shipment.orderId ?? {};
+      const customer = shipment.userId ?? {};
+      return {
+        ...shipment,
+        orderId: order._id ?? shipment.orderId,
+        userId: customer._id ?? shipment.userId,
+        // Additive display fields so admin clients do not need extra joins.
+        orderNumber: order.orderNumber ?? null,
+        orderTotal: order.total ?? null,
+        orderStatus: order.orderStatus ?? null,
+        customerName: customer.name ?? null,
+        customerEmail: customer.email ?? null,
+      };
+    }),
+  });
 }
 
 export async function updateShipping(

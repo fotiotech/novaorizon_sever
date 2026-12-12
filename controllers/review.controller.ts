@@ -42,11 +42,23 @@ export async function listReviews(req: Request, res: Response): Promise<void> {
 
   res.json({
     data: {
-      reviews: JSON.parse(JSON.stringify(reviews)).map((r: any) => ({
-        ...r,
-        userId: r.userId?._id ?? r.userId,
-        productId: r.productId?._id ?? r.productId,
-      })),
+      reviews: JSON.parse(JSON.stringify(reviews)).map((r: any) => {
+        const user = r.userId ?? {};
+        const product = r.productId ?? {};
+        const userName =
+          [user.firstName, user.lastName].filter(Boolean).join(" ").trim() ||
+          user.name ||
+          "";
+        return {
+          ...r,
+          userId: user._id ?? r.userId,
+          productId: product._id ?? r.productId,
+          // Additive display fields so admin clients do not need extra joins.
+          userName: userName || null,
+          userEmail: user.email ?? null,
+          productName: product.name ?? null,
+        };
+      }),
       total,
       pages: Math.ceil(total / limitNum) || 0,
       currentPage: pageNum,
