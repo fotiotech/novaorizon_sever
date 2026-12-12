@@ -9,10 +9,11 @@ import Brand from "../models/Brand.js";
 import Collection from "../models/Collection.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
-import { CALC_FIELDS } from "../config/calc-fields.js";
+import { CALC_FIELDS, CALC_LABELS } from "../config/calc-fields.js";
 import { invalidateRenderPromotionCache } from "../utils/render-promotions.js";
 import { revalidateClientTags } from "../utils/revalidate-client.js";
 import { syncPromotionProductRefs } from "../utils/promotion-sync.js";
+import { getStoreProductIdSet } from "../utils/store-catalog-scope.js";
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
@@ -21,6 +22,63 @@ function param(req: Request, key: string): string {
 
 function isValidId(id: string): boolean {
   return mongoose.Types.ObjectId.isValid(id);
+}
+
+function promotionOwnerScope(req: Request): Record<string, unknown> {
+  return req.seller
+    ? { storeId: new mongoose.Types.ObjectId(req.seller.id) }
+    : { storeId: { $exists: false } };
+}
+
+async function validateSellerPromotionScope(req: Request, scope: any): Promise<void> {
+  if (!req.seller) return;
+  const productIds = [
+    ...(Array.isArray(scope?.productIds) ? scope.productIds : []),
+    ...(Array.isArray(scope?.excludeProductIds) ? scope.excludeProductIds : []),
+  ].map((id) => String(id));
+  if (productIds.some((id) => !isValidId(id))) {
+    throw new ValidationError({ scope: ["Promotion product references are invalid."] });
+  }
+  const allowedProducts = await getStoreProductIdSet(req.seller.id);
+  if (productIds.some((id) => !allowedProducts.has(id))) {
+    throw new ValidationError({ scope: ["Promotions can only reference active products created by or listed in this store."] });
+  }
+
+  const rawCollectionIds: unknown[] = Array.isArray(scope?.collectionIds)
+    ? scope.collectionIds
+    : [];
+  const collectionIds = rawCollectionIds.map((id) => String(id));
+  if (collectionIds.some((id) => !isValidId(id))) {
+    throw new ValidationError({ scope: ["Promotion collection references are invalid."] });
+  }
+  if (collectionIds.length) {
+    const count = await Collection.countDocuments({
+      _id: { $in: collectionIds },
+      storeId: new mongoose.Types.ObjectId(req.seller.id),
+      targetType: "Product",
+    });
+    if (count !== new Set(collectionIds).size) {
+      throw new ValidationError({ scope: ["Promotions can only reference this store's product collections."] });
+    }
+  }
+
+}
+
+async function validateSellerExclusivePromotions(req: Request, raw: unknown): Promise<void> {
+  if (!req.seller) return;
+  const exclusiveWith = (Array.isArray(raw) ? raw : []).map(String);
+  if (exclusiveWith.some((id) => !isValidId(id))) {
+    throw new ValidationError({ exclusiveWith: ["Promotion references are invalid."] });
+  }
+  if (exclusiveWith.length) {
+    const count = await Promotion.countDocuments({
+      _id: { $in: exclusiveWith },
+      ...promotionOwnerScope(req),
+    });
+    if (count !== new Set(exclusiveWith).size) {
+      throw new ValidationError({ exclusiveWith: ["Choose promotions from this store only."] });
+    }
+  }
 }
 
 function buildPropertySnapshot(calculationType: string) {
@@ -101,7 +159,11 @@ export async function previewPromotionRules(
   };
 
   const limit = 2000;
-  const products: any[] = await Product.find({ status: "active" })
+  const storeProductIds = req.seller ? await getStoreProductIdSet(req.seller.id) : null;
+  const products: any[] = await Product.find({
+    status: "active",
+    ...(storeProductIds ? { _id: { $in: [...storeProductIds] } } : {}),
+  })
     // Rules may reference dynamic category attributes, so keep the document
     // intact (only drop the heavy embedding vectors).
     .select("-embedding -embeddingText -embeddingModel")
@@ -130,11 +192,12 @@ export async function previewPromotionRules(
 /* -------------------------- composer options ---------------------------- */
 
 export async function getPromotionOptions(
-  _req: Request,
+  req: Request,
   res: Response,
 ): Promise<void> {
   await connection();
 
+  const ownerScope = promotionOwnerScope(req);
   const [
     customerGroups,
     promotions,
@@ -144,14 +207,14 @@ export async function getPromotionOptions(
     collections,
   ] = await Promise.all([
       CustomerGroup.find().lean(),
-      Promotion.find({ storeId: { $exists: false } }).select("name _id").sort({ createdAt: -1 }).lean(),
-      Product.find()
+      Promotion.find(ownerScope).select("name _id").sort({ createdAt: -1 }).lean(),
+      Product.find(req.seller ? { _id: { $in: [] } } : {})
         .select("name _id sku price images")
         .sort({ createdAt: -1 })
         .lean(),
       Category.find().select("name _id slug").sort({ name: 1 }).lean(),
       Brand.find().select("name _id url_slug").sort({ name: 1 }).lean(),
-      Collection.find({ storeId: { $exists: false } }).select("name _id").sort({ name: 1 }).lean(),
+      Collection.find({ ...ownerScope, targetType: "Product" }).select("name _id").sort({ name: 1 }).lean(),
     ]);
 
   res.json({
@@ -186,6 +249,12 @@ export async function getPromotionOptions(
         value: c._id.toString(),
         label: c.name,
       })),
+      calculationTypes: Object.entries(CALC_FIELDS).map(([value, fields]) => ({
+        value,
+        label: CALC_LABELS[value] ?? value.replace(/_/g, " "),
+        fields,
+      })),
+      sellerWorkspace: Boolean(req.seller),
     },
   });
 }
@@ -224,6 +293,8 @@ export async function createPromotion(
   };
 
   const payload = {
+    ...(req.seller ? { storeId: new mongoose.Types.ObjectId(req.seller.id) } : {}),
+    createdBy: req.user?.id ? new mongoose.Types.ObjectId(req.user.id) : null,
     name: String(data.name).trim(),
     description: data.description ?? null,
     imageUrl: data.imageUrl || undefined,
@@ -249,6 +320,9 @@ export async function createPromotion(
     exclusiveWith: data.exclusiveWith ?? [],
   };
 
+  await validateSellerPromotionScope(req, payload.scope);
+  await validateSellerExclusivePromotions(req, payload.exclusiveWith);
+
   try {
     const promotion = await Promotion.create(payload);
     await syncPromotionProductRefs(promotion._id, promotion.scope.productIds);
@@ -273,7 +347,8 @@ export async function updatePromotion(
   await connection();
 
   const data = req.body ?? {};
-  const existing: any = await Promotion.findOne({ _id: id, storeId: { $exists: false } }).lean();
+  const ownerScope = promotionOwnerScope(req);
+  const existing: any = await Promotion.findOne({ _id: id, ...ownerScope }).lean();
   if (!existing) throw new AppError("Promotion not found", 404);
   const calculationType =
     data.calculationType ?? existing.promotionType?.calculationType;
@@ -324,9 +399,27 @@ export async function updatePromotion(
     );
   }
 
+  if (data.scope !== undefined) {
+    await validateSellerPromotionScope(req, update.scope);
+  }
+  if (data.exclusiveWith !== undefined) {
+    await validateSellerExclusivePromotions(req, update.exclusiveWith);
+  }
+  if (data.exclusiveWith === undefined && req.seller) {
+    // Existing references are already store-scoped; avoid reinterpreting the
+    // request body as an empty mutual-exclusion list during partial updates.
+    const refs = (existing.exclusiveWith ?? []).map(String);
+    const count = refs.length
+      ? await Promotion.countDocuments({ _id: { $in: refs }, ...ownerScope })
+      : 0;
+    if (count !== new Set(refs).size) {
+      throw new ValidationError({ exclusiveWith: ["This promotion contains a reference outside this store."] });
+    }
+  }
+
   try {
     const updated = await Promotion.findOneAndUpdate(
-      { _id: id, storeId: { $exists: false } },
+      { _id: id, ...ownerScope },
       { $set: update },
       { new: true, runValidators: true },
     ).lean();
@@ -360,7 +453,7 @@ export async function deletePromotion(
     );
   }
 
-  const result = await Promotion.findOneAndDelete({ _id: id, storeId: { $exists: false } }).lean();
+  const result = await Promotion.findOneAndDelete({ _id: id, ...promotionOwnerScope(req) }).lean();
   if (!result) throw new AppError("Promotion not found", 404);
   await syncPromotionProductRefs(result._id, []);
   invalidateRenderPromotionCache();
@@ -374,7 +467,7 @@ export async function getPromotion(req: Request, res: Response): Promise<void> {
     throw new ValidationError({ id: ["Invalid promotion ID"] });
   await connection();
 
-  const promotion = await Promotion.findOne({ _id: id, storeId: { $exists: false } })
+  const promotion = await Promotion.findOne({ _id: id, ...promotionOwnerScope(req) })
     .populate("customerEligibility.customerGroupIds")
     .populate("exclusiveWith")
     .populate("scope.productIds")
@@ -397,8 +490,8 @@ export async function listPromotions(
   const skip = Math.max(0, Number(req.query.skip) || 0);
 
   const [data, total] = await Promise.all([
-    Promotion.find({ storeId: { $exists: false } }).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
-    Promotion.countDocuments({ storeId: { $exists: false } }),
+    Promotion.find(promotionOwnerScope(req)).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    Promotion.countDocuments(promotionOwnerScope(req)),
   ]);
 
   res.json({ data: { data, total, limit, skip } });

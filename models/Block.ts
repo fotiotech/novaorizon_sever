@@ -84,6 +84,9 @@ export interface IBlockSource {
 }
 
 export interface IBlock {
+  /** Null/absent for platform blocks; set for store-owned placements. */
+  storeId?: Types.ObjectId | null;
+  createdBy?: Types.ObjectId | null;
   name: string;
   location: (typeof BLOCK_LOCATIONS)[number];
   display: (typeof BLOCK_DISPLAYS)[number];
@@ -158,6 +161,8 @@ const SourceSchema = new Schema(
 
 const BlockSchema = new Schema<IBlock, BlockModel>(
   {
+    storeId: { type: Schema.Types.ObjectId, ref: "Store", default: undefined, index: true },
+    createdBy: { type: Schema.Types.ObjectId, ref: "User", default: null },
     name: { type: String, required: [true, "Name is required"], trim: true },
     location: {
       type: String,
@@ -186,6 +191,7 @@ BlockSchema.pre("validate", function (this: IBlock) {
 });
 
 BlockSchema.index({ location: 1, status: 1, order: 1 });
+BlockSchema.index({ storeId: 1, location: 1, status: 1, order: 1 });
 BlockSchema.index({ "source.collectionId": 1 });
 BlockSchema.index({ "source.categoryId": 1 });
 BlockSchema.index({ "source.promotionId": 1 });

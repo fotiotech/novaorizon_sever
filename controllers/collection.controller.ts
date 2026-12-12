@@ -22,6 +22,7 @@ import {
 } from "../utils/render-promotions.js";
 import { invalidatePromotionCollectionCache } from "../utils/promotion-membership.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
+import { getStoreProductIdSet } from "../utils/store-catalog-scope.js";
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
@@ -107,6 +108,35 @@ function readSort(body: any) {
   return field ? { field, direction } : undefined;
 }
 
+function collectionOwnerScope(req: Request): Record<string, unknown> {
+  return req.seller
+    ? { storeId: new mongoose.Types.ObjectId(req.seller.id) }
+    : { storeId: { $exists: false } };
+}
+
+function assertSellerProductCollection(req: Request, targetType: TargetType) {
+  if (req.seller && targetType !== "Product") {
+    throw new ValidationError({
+      targetType: ["Store collections can only contain products created by or listed in this store."],
+    });
+  }
+}
+
+async function assertSellerCollectionItems(
+  req: Request,
+  targetType: TargetType,
+  items: string[],
+) {
+  if (!req.seller) return;
+  assertSellerProductCollection(req, targetType);
+  const allowed = await getStoreProductIdSet(req.seller.id);
+  if (items.some((id) => !allowed.has(id))) {
+    throw new ValidationError({
+      items: ["Choose active products created by or listed in this store."],
+    });
+  }
+}
+
 /* ------------------------------- reads ---------------------------------- */
 
 export async function getAllCollections(
@@ -115,10 +145,38 @@ export async function getAllCollections(
 ): Promise<void> {
   await connection();
   const targetType = req.query.targetType as string | undefined;
-  const filter: any = { storeId: { $exists: false } };
+  const filter: any = collectionOwnerScope(req);
   if (targetType) filter.targetType = targetType;
   const docs = await Collection.find(filter).sort({ order: 1, created_at: -1 });
   res.json({ data: JSON.parse(JSON.stringify(docs)) });
+}
+
+/** Read-only entity metadata used to build collection rule editors. */
+export async function getCollectionOptions(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const targetType = normalizeTarget(req.query.targetType ?? "Product");
+  if (!targetType) {
+    throw new ValidationError({ targetType: ["Invalid target type"] });
+  }
+  const config = getEntityConfig(targetType);
+  if (!config) {
+    throw new ValidationError({ targetType: ["Unknown target type"] });
+  }
+  assertSellerProductCollection(req, targetType);
+  res.json({
+    data: {
+      targetType,
+      label: config.label,
+      singular: config.singular,
+      supportsRule: config.supportsRule,
+      supportsManual: config.supportsManual,
+      supportsRecommendation: config.supportsRecommendation,
+      recommendationTypes: config.recommendationTypes ?? [],
+      attributes: config.attributes,
+    },
+  });
 }
 
 export async function getResolvedCollections(
@@ -130,7 +188,7 @@ export async function getResolvedCollections(
   const status = req.query.status as "active" | "inactive" | undefined;
   const resolveRecommendations = req.query.resolveRecommendations === "true";
 
-  const filter: any = { storeId: { $exists: false } };
+  const filter: any = collectionOwnerScope(req);
   if (targetType) filter.targetType = targetType;
   if (status) filter.status = status;
 
@@ -144,17 +202,31 @@ export async function getResolvedCollections(
     .populate("items")
     .lean();
 
+  const allowedStoreProducts = req.seller
+    ? await getStoreProductIdSet(req.seller.id)
+    : null;
+
   const results = await Promise.all(
     docs.map(async (c: any) => {
       const cfg = getEntityConfig(c.targetType);
       let items: any[] = [];
 
       if (!cfg) items = [];
-      else if (c.type === "manual") items = c.items ?? [];
+      else if (c.type === "manual") {
+        items = c.items ?? [];
+        if (allowedStoreProducts && c.targetType === "Product") {
+          items = items.filter((item: any) =>
+            allowedStoreProducts.has(String(item?._id ?? item)),
+          );
+        }
+      }
       else if (c.type === "rule") {
         const query = buildQueryFromRules(c.rules ?? [], c.targetType);
         if (Object.keys(query).length > 0) {
-          let q = (cfg.model as any).find(query).limit(COLLECTION_MANUAL_LIMIT);
+          const scopedQuery = allowedStoreProducts && c.targetType === "Product"
+            ? { $and: [query, { _id: { $in: [...allowedStoreProducts] } }] }
+            : query;
+          let q = (cfg.model as any).find(scopedQuery).limit(COLLECTION_MANUAL_LIMIT);
           if (c.sort?.field)
             q = q.sort({ [c.sort.field]: c.sort.direction === "asc" ? 1 : -1 });
           items = await q.lean();
@@ -166,6 +238,11 @@ export async function getResolvedCollections(
             c.recommendationType ?? "",
             c.recommendationLimit ?? 10,
           );
+        if (allowedStoreProducts && c.targetType === "Product") {
+          items = items.filter((item: any) =>
+            allowedStoreProducts.has(String(item?._id)),
+          );
+        }
       }
 
       return {
@@ -221,6 +298,7 @@ export async function createCollection(
 
   const cfg = getEntityConfig(targetType);
   if (!cfg) throw new ValidationError({ targetType: ["Unknown target type"] });
+  assertSellerProductCollection(req, targetType);
 
   const type = String(body.type ?? "rule");
   if (!(COLLECTION_TYPES as readonly string[]).includes(type)) {
@@ -257,6 +335,7 @@ export async function createCollection(
       : [];
     const invalid = validateItems(items, targetType);
     if (invalid) throw new ValidationError({ items: [invalid.error] });
+    await assertSellerCollectionItems(req, targetType, items);
   } else if (type === "recommendation") {
     recommendationType = String(body.recommendationType ?? "");
     recommendationLimit = Number(body.recommendationLimit) || 10;
@@ -268,7 +347,8 @@ export async function createCollection(
     if (invalid) throw new ValidationError({ recommendation: [invalid.error] });
   }
 
-  const existing = await Collection.findOne({ name, targetType, storeId: { $exists: false } });
+  const ownerScope = collectionOwnerScope(req);
+  const existing = await Collection.findOne({ name, targetType, ...ownerScope });
   if (existing)
     throw new AppError(
       `A ${cfg.singular} collection with this name already exists`,
@@ -276,6 +356,8 @@ export async function createCollection(
     );
 
   const doc = new Collection({
+    ...(req.seller ? { storeId: new mongoose.Types.ObjectId(req.seller.id) } : {}),
+    createdBy: req.user?.id ? new mongoose.Types.ObjectId(req.user.id) : null,
     name,
     description: String(body.description ?? "").trim(),
     imageUrl: String(body.imageUrl ?? ""),
@@ -307,7 +389,8 @@ export async function updateCollection(
     throw new ValidationError({ id: ["Invalid collection ID"] });
   await connection();
 
-  const existing = await Collection.findOne({ _id: id, storeId: { $exists: false } });
+  const ownerScope = collectionOwnerScope(req);
+  const existing = await Collection.findOne({ _id: id, ...ownerScope });
   if (!existing) throw new AppError("Collection not found", 404);
 
   const body = req.body ?? {};
@@ -320,6 +403,7 @@ export async function updateCollection(
 
   const cfg = getEntityConfig(targetType);
   if (!cfg) throw new ValidationError({ targetType: ["Unknown target type"] });
+  assertSellerProductCollection(req, targetType);
 
   const type = String(body.type ?? "rule");
   if (!(COLLECTION_TYPES as readonly string[]).includes(type)) {
@@ -347,6 +431,7 @@ export async function updateCollection(
       : [];
     const invalid = validateItems(items, targetType);
     if (invalid) throw new ValidationError({ items: [invalid.error] });
+    await assertSellerCollectionItems(req, targetType, items);
   } else if (type === "recommendation") {
     recommendationType = String(body.recommendationType ?? "");
     recommendationLimit = Number(body.recommendationLimit) || 10;
@@ -361,7 +446,7 @@ export async function updateCollection(
   const conflict = await Collection.findOne({
     name,
     targetType,
-    storeId: { $exists: false },
+    ...ownerScope,
     _id: { $ne: new mongoose.Types.ObjectId(id) },
   });
   if (conflict)
@@ -403,7 +488,7 @@ export async function getCollectionById(
   if (!mongoose.Types.ObjectId.isValid(id))
     throw new ValidationError({ id: ["Invalid collection ID"] });
   await connection();
-  const doc = await Collection.findOne({ _id: id, storeId: { $exists: false } }).populate("items").lean();
+  const doc = await Collection.findOne({ _id: id, ...collectionOwnerScope(req) }).populate("items").lean();
   if (!doc) throw new AppError("Collection not found", 404);
   res.json({ data: doc });
 }
@@ -416,7 +501,7 @@ export async function deleteCollection(
   if (!mongoose.Types.ObjectId.isValid(id))
     throw new ValidationError({ id: ["Invalid collection ID"] });
   await connection();
-  const doc = await Collection.findOneAndDelete({ _id: id, storeId: { $exists: false } });
+  const doc = await Collection.findOneAndDelete({ _id: id, ...collectionOwnerScope(req) });
   if (!doc) throw new AppError("Collection not found", 404);
   invalidatePromotionCollectionCache();
   invalidateRenderPromotionCache();
@@ -431,7 +516,7 @@ export async function deleteCollectionImage(
   if (!mongoose.Types.ObjectId.isValid(id))
     throw new ValidationError({ id: ["Invalid collection ID"] });
   await connection();
-  const doc = await Collection.findOne({ _id: id, storeId: { $exists: false } });
+  const doc = await Collection.findOne({ _id: id, ...collectionOwnerScope(req) });
   if (!doc) throw new AppError("Collection not found", 404);
   if (!doc.imageUrl) throw new AppError("No image to delete", 404);
   await deleteS3Object(doc.imageUrl);
@@ -459,12 +544,39 @@ export async function fetchAvailableItems(
     });
 
   const filter: any = {};
-  if (targetType === "Collection") filter.storeId = { $exists: false };
-  if (search)
-    filter.name = {
-      $regex: search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-      $options: "i",
-    };
+  const selectedIds = String(req.query.ids ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => mongoose.Types.ObjectId.isValid(id));
+  if (targetType === "Collection" || targetType === "Promotion") {
+    Object.assign(filter, collectionOwnerScope(req));
+  }
+  if (req.seller && targetType === "Product") {
+    const allowed = await getStoreProductIdSet(req.seller.id);
+    filter._id = { $in: selectedIds.length ? selectedIds.filter((id) => allowed.has(id)) : [...allowed] };
+    if (!selectedIds.length && search.trim().length < 2) {
+      res.json({ data: [] });
+      return;
+    }
+  }
+  if (selectedIds.length && !filter._id) {
+    filter._id = { $in: selectedIds };
+  }
+  if (search) {
+    const expression = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    if (targetType === "Product") {
+      filter.$or = [
+        { name: expression },
+        { sku: expression },
+        { normalizedBarcode: expression },
+        { "productCode.value": expression },
+        { "variants.sku": expression },
+        { "variants.productCode.value": expression },
+      ];
+    } else {
+      filter.name = expression;
+    }
+  }
 
   const docs = await (cfg.model as any)
     .find(filter)
@@ -493,7 +605,9 @@ export async function fetchReferenceOptions(
   if (!cfg) throw new ValidationError({ refType: ["Unknown reference type"] });
 
   const filter: any = {};
-  if (refType === "Collection") filter.storeId = { $exists: false };
+  if (refType === "Collection" || refType === "Promotion") {
+    Object.assign(filter, collectionOwnerScope(req));
+  }
   if (search)
     filter.name = {
       $regex: search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),

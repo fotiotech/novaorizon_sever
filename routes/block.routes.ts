@@ -8,11 +8,11 @@ import {
   reorderBlocks,
   updateBlock,
 } from "../controllers/block.controller.js";
-import { requireAdmin } from "../middleware/auth.middleware.js";
+import { requireAdminOrSellerWorkspace } from "../middleware/auth.middleware.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
 export const blockRouter = Router();
-blockRouter.use(requireAdmin);
+blockRouter.use(requireAdminOrSellerWorkspace);
 
 blockRouter.get("/", asyncHandler(getAllBlocks));
 blockRouter.post("/", asyncHandler(createBlock));

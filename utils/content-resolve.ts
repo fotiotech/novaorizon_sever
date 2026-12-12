@@ -4,6 +4,7 @@ import { buildQueryFromRules, pickSlug } from "./content-query.js";
 import { getEntityConfig } from "./entity-registry.js";
 import { getRecommendationResolver } from "./recommendation-resolvers.js";
 import type { BlockRefModel } from "../config/content.constants.js";
+import { getStoreProductIdSet } from "./store-catalog-scope.js";
 
 export interface ResolveContext {
   userId?: string;
@@ -194,6 +195,10 @@ export async function resolveCollection(
   const targetType = collection.targetType as BlockRefModel;
   const cfg = getEntityConfig(targetType);
   if (!cfg) return [];
+  const allowedStoreProducts = ctx.storeId && targetType === "Product"
+    ? await getStoreProductIdSet(ctx.storeId)
+    : null;
+  if (allowedStoreProducts && allowedStoreProducts.size === 0) return [];
 
   if (collection.type === "recommendation") {
     const resolver = getRecommendationResolver(targetType);
@@ -201,7 +206,9 @@ export async function resolveCollection(
     const raw = await resolver(collection.recommendationType ?? "", limit, {
       userId: ctx.userId,
     });
-    return raw.map((d) => normalizeContentItem(d, targetType));
+    return raw
+      .filter((d: any) => !allowedStoreProducts || allowedStoreProducts.has(String(d._id)))
+      .map((d) => normalizeContentItem(d, targetType));
   }
 
   if (collection.type === "rule") {
@@ -210,7 +217,10 @@ export async function resolveCollection(
       targetType as any,
     );
     if (Object.keys(query).length === 0) return [];
-    let q = (cfg.model as mongoose.Model<any>).find(query).limit(limit);
+    const scopedQuery = allowedStoreProducts
+      ? { $and: [query, { _id: { $in: [...allowedStoreProducts] } }] }
+      : query;
+    let q = (cfg.model as mongoose.Model<any>).find(scopedQuery).limit(limit);
     if (collection.sort?.field) {
       q = q.sort({
         [collection.sort.field]: collection.sort.direction === "asc" ? 1 : -1,
@@ -223,8 +233,11 @@ export async function resolveCollection(
   if (collection.type === "manual") {
     const ids = (collection.items ?? []).slice(0, limit);
     if (!ids.length) return [];
+    const scopedIds = allowedStoreProducts
+      ? ids.filter((id: any) => allowedStoreProducts.has(String(id)))
+      : ids;
     const docs = await (cfg.model as mongoose.Model<any>)
-      .find({ _id: { $in: ids } })
+      .find({ _id: { $in: scopedIds } })
       .lean();
     const byId = new Map((docs as any[]).map((d) => [String(d._id), d]));
     return ids

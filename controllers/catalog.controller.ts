@@ -4,6 +4,7 @@ import Product from "../models/Product.js";
 import Brand from "../models/Brand.js";
 import SellerListing from "../models/SellerListing.js";
 import Carrier from "../models/Carrier.js";
+import Store from "../models/Store.js";
 import { Block } from "../models/Block.js";
 import { resolveBlock } from "../utils/block-resolve.js";
 import {
@@ -389,7 +390,27 @@ export async function listResolvedBlocks(
 
   await connection();
 
+  let workspaceStoreId: string | undefined;
+  if (location === "Store") {
+    const requestedStoreId = String(req.query.storeId ?? "");
+    if (!mongoose.Types.ObjectId.isValid(requestedStoreId)) {
+      res.json({ data: [] });
+      return;
+    }
+    const store = await Store.findOne({ _id: requestedStoreId, status: "approved" })
+      .select("_id")
+      .lean();
+    if (!store) {
+      res.json({ data: [] });
+      return;
+    }
+    workspaceStoreId = String(store._id);
+  }
+
   const docs = await Block.find({
+    ...(workspaceStoreId
+      ? { storeId: new mongoose.Types.ObjectId(workspaceStoreId) }
+      : { storeId: { $exists: false } }),
     location: {
       $in:
         location === "pdp"
@@ -403,7 +424,7 @@ export async function listResolvedBlocks(
 
   const resolved = await Promise.all(
     docs.map((doc: any) =>
-      resolveBlock(doc, { userId: req.user?.id }).catch((err) => {
+      resolveBlock(doc, { userId: req.user?.id, storeId: workspaceStoreId }).catch((err) => {
         console.error("[blocks] resolve failed:", doc._id, err);
         return null;
       }),

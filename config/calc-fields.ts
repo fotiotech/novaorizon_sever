@@ -28,6 +28,8 @@ export interface CalcFieldDef {
     minLength?: number;
     maxLength?: number;
   };
+  helpText?: string;
+  productPicker?: boolean;
 }
 
 export const CALC_FIELDS: Record<string, CalcFieldDef[]> = {
@@ -68,11 +70,30 @@ export const CALC_FIELDS: Record<string, CalcFieldDef[]> = {
       defaultValue: 1,
       validation: { min: 1 },
     },
-    { code: "buyProductIds", name: "Buy these products", type: "multi-select", options: [] },
-    { code: "getProductIds", name: "Give these products", type: "multi-select", options: [] },
+    {
+      code: "buyProductIds",
+      name: "Buy these products",
+      type: "multi-select",
+      options: [],
+      productPicker: true,
+      helpText: "Leave empty to apply to any product.",
+    },
+    {
+      code: "getProductIds",
+      name: "Give these products",
+      type: "multi-select",
+      options: [],
+      productPicker: true,
+      helpText: "Leave empty to give away the cheapest items.",
+    },
   ],
   free_shipping: [
-    { code: "maxShippingCost", name: "Maximum shipping covered", type: "number" },
+    {
+      code: "maxShippingCost",
+      name: "Maximum shipping covered",
+      type: "number",
+      helpText: "Optional cap. Leave empty to cover the full shipping cost.",
+    },
   ],
   bundle_discount: [
     {
@@ -81,6 +102,8 @@ export const CALC_FIELDS: Record<string, CalcFieldDef[]> = {
       type: "multi-select",
       isRequired: true,
       options: [],
+      productPicker: true,
+      helpText: "Cart must contain all selected products.",
     },
     {
       code: "bundleQuantity",
@@ -98,4 +121,12 @@ export const CALC_FIELDS: Record<string, CalcFieldDef[]> = {
       validation: { min: 1 },
     },
   ],
+};
+
+export const CALC_LABELS: Record<string, string> = {
+  percentage: "Percentage off order",
+  fixed_amount: "Fixed amount off order",
+  buy_x_get_y: "Buy X, get Y",
+  free_shipping: "Free shipping",
+  bundle_discount: "Bundle discount",
 };

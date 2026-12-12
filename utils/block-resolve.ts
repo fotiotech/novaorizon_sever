@@ -28,9 +28,11 @@ import {
   blockPresentation,
   flattenPresentation,
 } from "./block-presentation.js";
+import { getStoreProductIdSet } from "./store-catalog-scope.js";
 
 export interface ResolveCtx {
   userId?: string;
+  storeId?: string;
 }
 
 export interface ResolvedHeading {
@@ -95,6 +97,7 @@ export interface ResolvedBlockTab {
 async function resolveManualSource(
   source: any,
   limit: number,
+  storeId?: string,
 ): Promise<NormalizedContentItem[]> {
   const raw: { refModel: string; refId: string }[] = Array.isArray(source.items)
     ? source.items
@@ -102,8 +105,10 @@ async function resolveManualSource(
   if (raw.length === 0) return [];
 
   const grouped = new Map<string, string[]>();
+  const allowedStoreProducts = storeId ? await getStoreProductIdSet(storeId) : null;
   for (const it of raw) {
     if (!it?.refModel || !it?.refId) continue;
+    if (allowedStoreProducts && (it.refModel !== "Product" || !allowedStoreProducts.has(String(it.refId)))) continue;
     const list = grouped.get(it.refModel) ?? [];
     list.push(String(it.refId));
     grouped.set(it.refModel, list);
@@ -136,9 +141,14 @@ async function resolveManualSource(
 async function resolveCategorySource(
   source: any,
   limit: number,
+  storeId?: string,
 ): Promise<NormalizedContentItem[]> {
   if (!source.categoryId) return [];
+  const allowedStoreProducts = storeId ? await getStoreProductIdSet(storeId) : null;
+  if (allowedStoreProducts && allowedStoreProducts.size === 0) return [];
   const docs = await Product.find({
+    status: "active",
+    ...(allowedStoreProducts ? { _id: { $in: [...allowedStoreProducts] } } : {}),
     categoryId: {
       $in: [new mongoose.Types.ObjectId(String(source.categoryId))],
     },
@@ -151,12 +161,16 @@ async function resolveCategorySource(
 async function resolvePromotionSource(
   source: any,
   limit: number,
+  storeId?: string,
 ): Promise<NormalizedContentItem[]> {
   if (!source.promotionId) return [];
   const cfg = getEntityConfig("Promotion");
   if (!cfg) return [];
 
-  const promo: any = await cfg.model.findById(source.promotionId).lean();
+  const promo: any = await cfg.model.findOne({
+    _id: source.promotionId,
+    ...(storeId ? { storeId: new mongoose.Types.ObjectId(storeId) } : { storeId: { $exists: false } }),
+  }).lean();
   if (!promo) return [];
 
   if (source.promotionMode === "self") {
@@ -209,7 +223,13 @@ async function resolvePromotionSource(
 
   await attachPromotionCollectionMembership([promo]);
   const query = buildProductQueryFromScope(promo.scope);
-  const docs = await Product.find({ status: "active", ...query })
+  const allowedStoreProducts = storeId ? await getStoreProductIdSet(storeId) : null;
+  if (allowedStoreProducts && allowedStoreProducts.size === 0) return [];
+  const docs = await Product.find({
+    status: "active",
+    ...query,
+    ...(allowedStoreProducts ? { _id: { $in: [...allowedStoreProducts] } } : {}),
+  })
     .select("-embedding -embeddingText -embeddingModel")
     .limit(Math.max(limit * 20, 2000))
     .lean();
@@ -232,16 +252,21 @@ async function resolveTabContent(
     case "Page":
       return [item];
     case "Collection":
-      return resolveCollection(id, { userId: ctx.userId }, limit);
+      return resolveCollection(id, { userId: ctx.userId, storeId: ctx.storeId }, limit);
     case "Category":
-      return resolveCategorySource({ categoryId: id }, limit);
+      return resolveCategorySource({ categoryId: id }, limit, ctx.storeId);
     case "Promotion":
       return resolvePromotionSource(
         { promotionId: id, promotionMode: "products" },
         limit,
+        ctx.storeId,
       );
     case "Brand": {
-      const products = await Product.find({ brand: id }).limit(limit).lean();
+      const allowedStoreProducts = ctx.storeId ? await getStoreProductIdSet(ctx.storeId) : null;
+      const products = await Product.find({
+        brand: id,
+        ...(allowedStoreProducts ? { _id: { $in: [...allowedStoreProducts] } } : {}),
+      }).limit(limit).lean();
       return (products as any[]).map((product) =>
         normalizeContentItem(product, "Product"),
       );
@@ -305,19 +330,19 @@ export async function resolveBlock(
       if (source.collectionId) {
         items = await resolveCollection(
           source.collectionId,
-          { userId: ctx.userId },
+          { userId: ctx.userId, storeId: ctx.storeId },
           limit,
         );
       }
       break;
     case "category":
-      items = await resolveCategorySource(source, limit);
+      items = await resolveCategorySource(source, limit, ctx.storeId);
       break;
     case "promotion":
-      items = await resolvePromotionSource(source, limit);
+      items = await resolvePromotionSource(source, limit, ctx.storeId);
       break;
     case "manual":
-      items = await resolveManualSource(source, limit);
+      items = await resolveManualSource(source, limit, ctx.storeId);
       break;
     default:
       return null;

@@ -6,17 +6,19 @@ import {
   fetchAvailableItems,
   fetchReferenceOptions,
   getAllCollections,
+  getCollectionOptions,
   getCollectionById,
   getResolvedCollections,
   updateCollection,
 } from "../controllers/collection.controller.js";
-import { requireAdmin } from "../middleware/auth.middleware.js";
+import { requireAdminOrSellerWorkspace } from "../middleware/auth.middleware.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
 export const collectionRouter = Router();
-collectionRouter.use(requireAdmin);
+collectionRouter.use(requireAdminOrSellerWorkspace);
 
 collectionRouter.get("/", asyncHandler(getAllCollections));
+collectionRouter.get("/options", asyncHandler(getCollectionOptions));
 collectionRouter.post("/", asyncHandler(createCollection));
 collectionRouter.get("/resolved", asyncHandler(getResolvedCollections));
 collectionRouter.get("/available-items", asyncHandler(fetchAvailableItems));

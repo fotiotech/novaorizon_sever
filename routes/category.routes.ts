@@ -15,21 +15,43 @@ import {
   listChildrenByName,
   updateCategory,
 } from "../controllers/category.controller.js";
-import { requireAdmin } from "../middleware/auth.middleware.js";
+import {
+  requireAdmin,
+  requireAdminOrSellerWorkspace,
+} from "../middleware/auth.middleware.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
 export const categoryRouter = Router();
 
-// Every category endpoint mirrors the original `requireAdmin()` guard.
-categoryRouter.use(requireAdmin);
-
-// ── Meta endpoints — declared first so `/meta/...` doesn't collide with `/:id`
-categoryRouter.get("/meta/attribute-sets", asyncHandler(getAllAttributeSets));
+// Keep the administrative metadata routes first and explicitly guarded so the
+// more general attribute-set route below cannot capture /meta/... paths.
+categoryRouter.get(
+  "/meta/attribute-sets",
+  requireAdmin,
+  asyncHandler(getAllAttributeSets),
+);
 categoryRouter.get(
   "/meta/attribute-groups",
+  requireAdmin,
   asyncHandler(getAllAttributeGroups),
 );
-categoryRouter.get("/meta/attributes", asyncHandler(getAllAttributes));
+categoryRouter.get(
+  "/meta/attributes",
+  requireAdmin,
+  asyncHandler(getAllAttributes),
+);
+
+// Category attribute definitions are read-only catalog metadata. Sellers need
+// these in their selected workspace for dynamic product forms and promotion
+// rules; category structure and property assignments remain admin-managed.
+categoryRouter.get(
+  "/:id/attribute-sets",
+  requireAdminOrSellerWorkspace,
+  asyncHandler(getCategoryAttributeSets),
+);
+
+// Every category endpoint mirrors the original `requireAdmin()` guard.
+categoryRouter.use(requireAdmin);
 
 // ── Tree view
 categoryRouter.get("/tree", asyncHandler(getCategoriesForTree));
@@ -43,10 +65,6 @@ categoryRouter.get("/:id", asyncHandler(getCategoryById));
 categoryRouter.get("/:id/children", asyncHandler(listChildren));
 
 // ── Inheritance / properties
-categoryRouter.get(
-  "/:id/attribute-sets",
-  asyncHandler(getCategoryAttributeSets),
-);
 categoryRouter.patch("/:id/property", asyncHandler(assignCategoryProperty));
 
 // ── Create / update / delete

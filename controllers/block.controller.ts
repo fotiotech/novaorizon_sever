@@ -22,6 +22,7 @@ import {
   flattenPresentation,
   normalizePresentation,
 } from "../utils/block-presentation.js";
+import { getStoreProductIdSet } from "../utils/store-catalog-scope.js";
 
 
 function param(req: Request, key: string): string {
@@ -65,6 +66,45 @@ function clamp(n: number, lo: number, hi: number) {
   return Math.min(hi, Math.max(lo, n));
 }
 
+function blockOwnerScope(req: Request): Record<string, unknown> {
+  return req.seller
+    ? { storeId: new mongoose.Types.ObjectId(req.seller.id) }
+    : { storeId: { $exists: false } };
+}
+
+async function validateBlockWorkspaceSource(req: Request, block: Record<string, any>) {
+  if (!req.seller) {
+    if (block.location === "Store") {
+      throw new ValidationError({ location: ["Select a store workspace to create a store placement."] });
+    }
+    return;
+  }
+  if (block.location !== "Store") {
+    throw new ValidationError({ location: ["Store content can only be placed in the Store profile."] });
+  }
+
+  const storeId = new mongoose.Types.ObjectId(req.seller.id);
+  if (block.source.type === "collection") {
+    const exists = await Collection.exists({
+      _id: block.source.collectionId,
+      storeId,
+      targetType: "Product",
+    });
+    if (!exists) throw new ValidationError({ source: ["Choose a product collection from this store."] });
+  } else if (block.source.type === "promotion") {
+    const exists = await Promotion.exists({ _id: block.source.promotionId, storeId });
+    if (!exists) throw new ValidationError({ source: ["Choose a promotion from this store."] });
+  } else if (block.source.type === "manual") {
+    if (block.source.items.some((item: any) => item.refModel !== "Product")) {
+      throw new ValidationError({ source: ["Store placements can only feature products from this store."] });
+    }
+    const allowed = await getStoreProductIdSet(req.seller.id);
+    if (block.source.items.some((item: any) => !allowed.has(String(item.refId)))) {
+      throw new ValidationError({ source: ["Choose active products created by or listed in this store."] });
+    }
+  }
+}
+
 
 
 
@@ -82,7 +122,7 @@ export async function getSourcePreview(
   await connection();
 
   if (sourceType === "collection") {
-    const doc: any = await Collection.findOne({ _id: id, storeId: { $exists: false } })
+    const doc: any = await Collection.findOne({ _id: id, ...blockOwnerScope(req) })
       .select("name imageUrl type targetType status")
       .lean();
     if (!doc) throw new AppError("Not found", 404);
@@ -119,7 +159,7 @@ export async function getSourcePreview(
     return;
   }
   if (sourceType === "promotion") {
-    const doc: any = await Promotion.findOne({ _id: id, storeId: { $exists: false } })
+    const doc: any = await Promotion.findOne({ _id: id, ...blockOwnerScope(req) })
       .select(
         "name imageUrl code isActive startDate endDate promotionType.calculationType",
       )
@@ -280,7 +320,10 @@ function serializeBlock(doc: any) {
 export async function getAllBlocks(req: Request, res: Response): Promise<void> {
   await connection();
   const location = req.query.location as BlockLocation | undefined;
-  const filter: Record<string, any> = {};
+  const filter: Record<string, any> = blockOwnerScope(req);
+  if (req.seller && location && location !== "Store") {
+    throw new ValidationError({ location: ["Store placements use the Store location."] });
+  }
   if (location) filter.location = location;
   const docs = await Block.find(filter)
     .sort({ location: 1, order: 1, created_at: -1 })
@@ -295,7 +338,7 @@ export async function getBlockById(req: Request, res: Response): Promise<void> {
   if (!mongoose.Types.ObjectId.isValid(id))
     throw new ValidationError({ id: ["Invalid block ID"] });
   await connection();
-  const doc = await Block.findById(id).lean();
+  const doc = await Block.findOne({ _id: id, ...blockOwnerScope(req) }).lean();
   if (!doc) throw new AppError("Block not found", 404);
   res.json({ data: JSON.parse(JSON.stringify(serializeBlock(doc))) });
 }
@@ -307,7 +350,13 @@ export async function createBlock(req: Request, res: Response): Promise<void> {
   if (!parsed.ok) throw new ValidationError({ _form: [parsed.error] });
   await connection();
 
-  const doc = new Block(parsed.doc);
+  await validateBlockWorkspaceSource(req, parsed.doc);
+
+  const doc = new Block({
+    ...parsed.doc,
+    ...(req.seller ? { storeId: new mongoose.Types.ObjectId(req.seller.id) } : {}),
+    createdBy: req.user?.id ? new mongoose.Types.ObjectId(req.user.id) : null,
+  });
   await doc.save();
   void revalidateClientTags(["blocks"]);
   res.status(201).json({
@@ -324,8 +373,10 @@ export async function updateBlock(req: Request, res: Response): Promise<void> {
   if (!parsed.ok) throw new ValidationError({ _form: [parsed.error] });
   await connection();
 
-  const updated = await Block.findByIdAndUpdate(
-    id,
+  await validateBlockWorkspaceSource(req, parsed.doc);
+
+  const updated = await Block.findOneAndUpdate(
+    { _id: id, ...blockOwnerScope(req) },
     {
       $set: parsed.doc,
       // Drop the legacy flat config once the block is re-saved.
@@ -346,7 +397,7 @@ export async function deleteBlock(req: Request, res: Response): Promise<void> {
   if (!mongoose.Types.ObjectId.isValid(id))
     throw new ValidationError({ id: ["Invalid block ID"] });
   await connection();
-  const deleted = await Block.findByIdAndDelete(id);
+  const deleted = await Block.findOneAndDelete({ _id: id, ...blockOwnerScope(req) });
   if (!deleted) throw new AppError("Block not found", 404);
   void revalidateClientTags(["blocks"]);
   res.json({ success: true });
@@ -376,7 +427,10 @@ export async function reorderBlocks(
 
   await Block.bulkWrite(
     orderedIds.map((id: string, i: number) => ({
-      updateOne: { filter: { _id: id, location }, update: { order: i } },
+      updateOne: {
+        filter: { _id: id, location, ...blockOwnerScope(req) },
+        update: { order: i },
+      },
     })),
   );
   void revalidateClientTags(["blocks"]);

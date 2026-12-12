@@ -8,11 +8,11 @@ import {
   listPromotions,
   updatePromotion,
 } from "../controllers/promotion.controller.js";
-import { requireAdmin } from "../middleware/auth.middleware.js";
+import { requireAdminOrSellerWorkspace } from "../middleware/auth.middleware.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 
 export const promotionRouter = Router();
-promotionRouter.use(requireAdmin);
+promotionRouter.use(requireAdminOrSellerWorkspace);
 
 promotionRouter.get("/", asyncHandler(listPromotions));
 promotionRouter.post("/", asyncHandler(createPromotion));

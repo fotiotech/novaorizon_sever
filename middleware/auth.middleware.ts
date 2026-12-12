@@ -208,5 +208,28 @@ function requireSellerStoreAccess(allowSuspended: boolean) {
 
 export const requireActiveSeller = requireSellerStoreAccess(false);
 
+/**
+ * Shared catalog/content routes: platform admins use the global workspace,
+ * or their selected owned store; sellers always use an active owned store.
+ */
+export function requireAdminOrSellerWorkspace(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  requireUser(req, res, (err) => {
+    if (err) return next(err);
+    if (req.user?.role === "admin") {
+      const selectedStoreId = String(req.headers["x-seller-store-id"] ?? "").trim();
+      if (!selectedStoreId) return next();
+      return requireActiveSeller(req, res, next);
+    }
+    if (req.user?.role === "seller" || req.user?.role === "customer") {
+      return requireActiveSeller(req, res, next);
+    }
+    return next(new ForbiddenError("A seller or admin workspace is required."));
+  });
+}
+
 /** Existing orders remain accessible while a seller store is suspended. */
 export const requireSellerStoreMember = requireSellerStoreAccess(true);
