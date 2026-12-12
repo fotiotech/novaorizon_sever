@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
-import Promotion from "../models/Promotion.js";
+import Promotion, { type PromotionCalculationType } from "../models/Promotion.js";
 import PromotionUsage from "../models/PromotionUsage.js";
 import CustomerGroup from "../models/CustomerGroup.js";
 import Product from "../models/Product.js";
@@ -202,6 +202,7 @@ export async function createPromotion(
   if (!Object.hasOwn(CALC_FIELDS, calculationType)) {
     throw new ValidationError({ calculationType: ["Choose a supported promotion type"] });
   }
+  const validCalculationType = calculationType as PromotionCalculationType;
   if (!String(data.name ?? "").trim()) {
     throw new ValidationError({ name: ["Promotion name is required"] });
   }
@@ -214,11 +215,11 @@ export async function createPromotion(
     Object.entries(data.propertyValues ?? {}).filter(([, value]) => value !== undefined && value !== null && value !== ""),
   );
   const promotionType = {
-    name: calculationType.replace(/_/g, " "),
-    code: calculationType,
+    name: validCalculationType.replace(/_/g, " "),
+    code: validCalculationType,
     description: null,
-    calculationType,
-    properties: buildPropertySnapshot(calculationType),
+    calculationType: validCalculationType,
+    properties: buildPropertySnapshot(validCalculationType),
     isActive: true,
   };
 

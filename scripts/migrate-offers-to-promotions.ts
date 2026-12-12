@@ -360,7 +360,7 @@ async function main(): Promise<void> {
     })), { ordered: true });
   }
 
-  const promotionWrites = [...plans.values()].flatMap((plan) => plan.docs.map((doc) => ({
+  const promotionWrites: any[] = [...plans.values()].flatMap((plan) => plan.docs.map((doc) => ({
     updateOne: {
       filter: { _id: doc._id },
       update: {
@@ -372,7 +372,8 @@ async function main(): Promise<void> {
       },
       upsert: true,
     },
-  }))).concat(unmappedPromotionRefs.map((entry) => {
+  })));
+  promotionWrites.push(...unmappedPromotionRefs.map((entry) => {
     const promotionId = entry.match(/^promotion ([a-f\d]{24})/i)?.[1];
     return {
       updateOne: {
