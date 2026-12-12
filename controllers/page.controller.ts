@@ -142,6 +142,29 @@ export async function deletePage(req: Request, res: Response): Promise<void> {
 
 /* --------------------------------- LIST --------------------------------- */
 
+/** Public: published page slugs for the storefront sitemap. */
+export async function listPublishedPages(
+  _req: Request,
+  res: Response,
+): Promise<void> {
+  await connection();
+  const pages = await Page.find({ status: "published" })
+    .select("_id title slug updatedAt")
+    .sort({ updatedAt: -1 })
+    .lean();
+  res.json({
+    data: pages.map((page: any) => ({
+      _id: String(page._id),
+      title: String(page.title ?? ""),
+      slug: String(page.slug ?? ""),
+      updatedAt:
+        page.updatedAt instanceof Date
+          ? page.updatedAt.toISOString()
+          : (page.updatedAt ?? null),
+    })),
+  });
+}
+
 export async function getPages(_req: Request, res: Response): Promise<void> {
   await connection();
   const pages = await Page.find({}).sort({ createdAt: -1 }).lean();

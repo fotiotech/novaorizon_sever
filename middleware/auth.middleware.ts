@@ -18,11 +18,29 @@ export function requireUser(
   _res: Response,
   next: NextFunction,
 ): void {
+  let claims: ReturnType<typeof verifyToken>;
   try {
     const token = readToken(req);
     if (!token) return next(new UnauthorizedError());
 
-    const claims = verifyToken(token);
+    claims = verifyToken(token);
+  } catch {
+    return next(new UnauthorizedError("Invalid or expired token"));
+  }
+
+  // Deleted/deactivated accounts must lose access immediately, even while an
+  // otherwise-valid bearer token is still unexpired. One indexed lookup per
+  // authenticated request; this is the price of immediate revocation without a
+  // session store.
+  void (async () => {
+    await connection();
+    const account: any = await User.findById(claims.sub)
+      .select("status deletedAt")
+      .lean();
+    if (!account || account.deletedAt || account.status !== "active") {
+      next(new UnauthorizedError("This account is no longer active."));
+      return;
+    }
     req.user = {
       id: claims.sub,
       role: claims.role,
@@ -31,9 +49,7 @@ export function requireUser(
       image: claims.image ?? null,
     };
     next();
-  } catch {
-    next(new UnauthorizedError("Invalid or expired token"));
-  }
+  })().catch(next);
 }
 
 /**
