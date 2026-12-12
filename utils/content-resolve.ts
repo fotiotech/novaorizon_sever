@@ -5,6 +5,7 @@ import { getEntityConfig } from "./entity-registry.js";
 import { getRecommendationResolver } from "./recommendation-resolvers.js";
 import type { BlockRefModel } from "../config/content.constants.js";
 import { getStoreProductIdSet } from "./store-catalog-scope.js";
+import { slugifyContentName } from "./content-links.js";
 
 export interface ResolveContext {
   userId?: string;
@@ -43,6 +44,11 @@ function buildHref(
     Page: "pages",
   };
   const p = prefix[refModel];
+  // Canonical web routes: /pages/<slug> (no trailing id), everything else
+  // carries `/<slug>/<id>` and falls back to `/<id>` when no slug exists.
+  if (refModel === "Page") {
+    return slug ? `/${p}/${slug}` : `/${p}/${refId}`;
+  }
   return slug ? `/${p}/${slug}/${refId}` : `/${p}/${refId}`;
 }
 
@@ -107,12 +113,15 @@ function normalizeCategory(doc: any): NormalizedContentItem {
 }
 
 function normalizeCollection(doc: any): NormalizedContentItem {
+  // Collections have no persisted slug; the storefront route is
+  // `/collections/<name-slug>/<id>` so derive it from the name.
+  const slug = pickSlug(doc) ?? slugifyContentName(doc.name || "");
   return {
     _id: String(doc._id),
     name: doc.name || "Untitled",
     image: firstImage(doc),
     description: doc.description ?? null,
-    href: buildHref("Collection", String(doc._id), pickSlug(doc) || null),
+    href: buildHref("Collection", String(doc._id), slug || null),
     contentType: "Collection",
   };
 }

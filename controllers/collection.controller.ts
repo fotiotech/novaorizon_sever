@@ -23,6 +23,7 @@ import {
 import { invalidatePromotionCollectionCache } from "../utils/promotion-membership.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
 import { getStoreProductIdSet } from "../utils/store-catalog-scope.js";
+import Store from "../models/Store.js";
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
@@ -188,7 +189,23 @@ export async function getResolvedCollections(
   const status = req.query.status as "active" | "inactive" | undefined;
   const resolveRecommendations = req.query.resolveRecommendations === "true";
 
-  const filter: any = collectionOwnerScope(req);
+  const requestedStoreId = String(req.query.storeId ?? "").trim();
+  const storeId = req.seller?.id ?? requestedStoreId;
+  if (storeId) {
+    if (!mongoose.Types.ObjectId.isValid(storeId)) {
+      throw new ValidationError({ storeId: ["Invalid store ID"] });
+    }
+    if (!req.seller) {
+      const store = await Store.findOne({ _id: storeId, status: "approved" })
+        .select("_id")
+        .lean();
+      if (!store) throw new AppError("Store not found", 404);
+    }
+  }
+
+  const filter: any = storeId
+    ? { storeId: new mongoose.Types.ObjectId(storeId) }
+    : collectionOwnerScope(req);
   if (targetType) filter.targetType = targetType;
   if (status) filter.status = status;
 
@@ -202,8 +219,8 @@ export async function getResolvedCollections(
     .populate("items")
     .lean();
 
-  const allowedStoreProducts = req.seller
-    ? await getStoreProductIdSet(req.seller.id)
+  const allowedStoreProducts = storeId
+    ? await getStoreProductIdSet(storeId)
     : null;
 
   const results = await Promise.all(
@@ -214,6 +231,11 @@ export async function getResolvedCollections(
       if (!cfg) items = [];
       else if (c.type === "manual") {
         items = c.items ?? [];
+        if (c.targetType === "Product") {
+          items = items.filter(
+            (item: any) => !["draft", "inactive"].includes(String(item?.status)),
+          );
+        }
         if (allowedStoreProducts && c.targetType === "Product") {
           items = items.filter((item: any) =>
             allowedStoreProducts.has(String(item?._id ?? item)),
@@ -221,7 +243,11 @@ export async function getResolvedCollections(
         }
       }
       else if (c.type === "rule") {
-        const query = buildQueryFromRules(c.rules ?? [], c.targetType);
+        const ruleQuery = buildQueryFromRules(c.rules ?? [], c.targetType);
+        const hasRules = Object.keys(ruleQuery).length > 0;
+        const query = hasRules && c.targetType === "Product"
+          ? { $and: [ruleQuery, { status: { $nin: ["draft", "inactive"] } }] }
+          : ruleQuery;
         if (Object.keys(query).length > 0) {
           const scopedQuery = allowedStoreProducts && c.targetType === "Product"
             ? { $and: [query, { _id: { $in: [...allowedStoreProducts] } }] }
@@ -238,6 +264,11 @@ export async function getResolvedCollections(
             c.recommendationType ?? "",
             c.recommendationLimit ?? 10,
           );
+        if (c.targetType === "Product") {
+          items = items.filter(
+            (item: any) => !["draft", "inactive"].includes(String(item?.status)),
+          );
+        }
         if (allowedStoreProducts && c.targetType === "Product") {
           items = items.filter((item: any) =>
             allowedStoreProducts.has(String(item?._id)),

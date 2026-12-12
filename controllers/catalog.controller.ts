@@ -5,6 +5,7 @@ import Brand from "../models/Brand.js";
 import SellerListing from "../models/SellerListing.js";
 import Carrier from "../models/Carrier.js";
 import Store from "../models/Store.js";
+import Promotion from "../models/Promotion.js";
 import { Block } from "../models/Block.js";
 import { resolveBlock } from "../utils/block-resolve.js";
 import {
@@ -18,6 +19,11 @@ import "../models/Category.js";
 import "../models/Attribute.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
+import { normalizeContentItem } from "../utils/content-resolve.js";
+import { buildProductQueryFromScope } from "../utils/content-query.js";
+import { promotionMatchesProduct } from "../utils/promotion-rules.js";
+import { attachPromotionCollectionMembership } from "../utils/promotion-membership.js";
+import { getStoreProductIdSet } from "../utils/store-catalog-scope.js";
 
 /**
  * Public, read-only catalogue surface for the storefront.
@@ -35,12 +41,13 @@ const LIST_FIELDS =
 /** Add approved seller listings to the shared product response. The public
  * storefront uses the lowest-priced available listing as its default offer;
  * checkout validates stock and price again on the server. */
-async function attachSellerOffers(products: any[]): Promise<void> {
+async function attachSellerOffers(products: any[], storeId?: string): Promise<void> {
   if (!products.length) return;
   const byId = new Map(products.map((product) => [String(product._id), product]));
   const listings: any[] = await SellerListing.find({
     productId: { $in: products.map((p) => p._id) },
     isActive: true,
+    ...(storeId ? { sellerId: new mongoose.Types.ObjectId(storeId) } : {}),
   })
     .populate({
       path: "sellerId",
@@ -165,6 +172,19 @@ export async function listPublicProducts(
     status: { $nin: HIDDEN_STATUSES },
   };
 
+  const storeId = asString(req.query.storeId);
+  if (storeId) {
+    if (!validObjectId(storeId)) {
+      throw new ValidationError({ storeId: ["Invalid store ID"] });
+    }
+    const store = await Store.findOne({ _id: storeId, status: "approved" })
+      .select("_id")
+      .lean();
+    if (!store) throw new AppError("Store not found", 404);
+    const allowedProductIds = await getStoreProductIdSet(storeId);
+    filter._id = { $in: [...allowedProductIds] };
+  }
+
   const categoryId = asString(req.query.categoryId);
   if (categoryId && validObjectId(categoryId)) {
     filter.categoryId = new mongoose.Types.ObjectId(categoryId);
@@ -190,7 +210,7 @@ export async function listPublicProducts(
       .lean(),
     Product.countDocuments(filter),
   ]);
-  await attachSellerOffers(products as any[]);
+  await attachSellerOffers(products as any[], storeId || undefined);
 
   // Decorate the page with promotion summaries/prices once (batch).
   const fullDocs: any[] = await Product.find({
@@ -198,7 +218,7 @@ export async function listPublicProducts(
   })
     .select("-embedding -embeddingText -embeddingModel")
     .lean();
-  await attachSellerOffers(fullDocs);
+  await attachSellerOffers(fullDocs, storeId || undefined);
   const promoMap = await resolveRenderPromotionsForProducts(fullDocs);
   for (const product of products as any[]) {
     const promotions = promoMap.get(String(product._id)) ?? [];
@@ -242,8 +262,23 @@ export async function getPublicProduct(
     throw new AppError("Product not found", 404);
   }
 
+  const storeId = asString(req.query.storeId);
+  if (storeId) {
+    if (!validObjectId(storeId)) {
+      throw new ValidationError({ storeId: ["Invalid store ID"] });
+    }
+    const store = await Store.findOne({ _id: storeId, status: "approved" })
+      .select("_id")
+      .lean();
+    if (!store) throw new AppError("Store not found", 404);
+    const allowedProductIds = await getStoreProductIdSet(storeId);
+    if (!allowedProductIds.has(String(product._id))) {
+      throw new AppError("Product not found", 404);
+    }
+  }
+
   const plain: any = JSON.parse(JSON.stringify(product));
-  await attachSellerOffers([plain]);
+  await attachSellerOffers([plain], storeId || undefined);
   // The storefront reads `product.category` for breadcrumbs; expose the
   // populated category under both names.
   if (plain.categoryId && typeof plain.categoryId === "object") {
@@ -338,17 +373,121 @@ export async function listPublicBrandProducts(
     throw new ValidationError({ id: ["Invalid brand id"] });
   }
 
-  const products = await Product.find({
+  const filter: Record<string, any> = {
     brand: new mongoose.Types.ObjectId(id),
     status: { $nin: HIDDEN_STATUSES },
-  })
+  };
+  const storeId = asString(req.query.storeId);
+  if (storeId) {
+    if (!validObjectId(storeId)) {
+      throw new ValidationError({ storeId: ["Invalid store ID"] });
+    }
+    const store = await Store.findOne({ _id: storeId, status: "approved" })
+      .select("_id")
+      .lean();
+    if (!store) throw new AppError("Store not found", 404);
+    filter._id = { $in: [...(await getStoreProductIdSet(storeId))] };
+  }
+  const products = await Product.find(filter)
     .select(`${LIST_FIELDS} description shortDescription`)
     .sort({ createdAt: -1 })
     .lean();
 
-  await attachSellerOffers(products as any[]);
+  await attachSellerOffers(products as any[], storeId || undefined);
 
   res.json({ data: JSON.parse(JSON.stringify(products)) });
+}
+
+/** Public promotion detail with only currently active, eligible catalogue items. */
+export async function getPublicPromotion(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  await connection();
+  const id = asString(req.params.id);
+  if (!validObjectId(id)) {
+    throw new ValidationError({ id: ["Invalid promotion ID"] });
+  }
+
+  const now = new Date();
+  const storeId = asString(req.query.storeId);
+  if (storeId) {
+    if (!validObjectId(storeId)) {
+      throw new ValidationError({ storeId: ["Invalid store ID"] });
+    }
+    const store = await Store.findOne({ _id: storeId, status: "approved" })
+      .select("_id")
+      .lean();
+    if (!store) throw new AppError("Store not found", 404);
+  }
+  const ownerScope: Record<string, unknown> = storeId
+    ? { storeId: new mongoose.Types.ObjectId(storeId) }
+    : { storeId: { $exists: false } };
+
+  const promotion: any = await Promotion.findOne({
+    _id: id,
+    isActive: true,
+    startDate: { $lte: now },
+    endDate: { $gte: now },
+    ...ownerScope,
+  }).lean();
+  if (!promotion) throw new AppError("Promotion not found", 404);
+
+  await attachPromotionCollectionMembership([promotion]);
+  const query = buildProductQueryFromScope(promotion.scope);
+  const allowedStoreProducts = storeId
+    ? await getStoreProductIdSet(storeId)
+    : null;
+  const candidates = await Product.find({
+    ...query,
+    status: "active",
+    ...(allowedStoreProducts ? { _id: { $in: [...allowedStoreProducts] } } : {}),
+  })
+    .select(LIST_FIELDS)
+    .limit(1000)
+    .lean();
+  const eligibleDocs = candidates
+    .filter((product: any) => promotionMatchesProduct(product, promotion))
+    .slice(0, 100);
+  await attachSellerOffers(eligibleDocs, storeId || undefined);
+  const eligible = eligibleDocs.map((product: any) =>
+    normalizeContentItem(product, "Product"),
+  );
+
+  const propertyValues = promotion.propertyValues instanceof Map
+    ? Object.fromEntries(promotion.propertyValues)
+    : promotion.propertyValues ?? {};
+  const calculationType = promotion.promotionType?.calculationType ?? "";
+  const discountValue = calculationType === "percentage"
+    ? propertyValues.percentage
+    : calculationType === "fixed_amount"
+      ? propertyValues.amount
+      : calculationType === "bundle_discount"
+        ? propertyValues.discountAmount
+        : null;
+
+  res.json({
+    data: {
+      promotion: {
+        _id: String(promotion._id),
+        name: promotion.name,
+        displayLabel: promotion.displayLabel ?? null,
+        description: promotion.description ?? null,
+        imageUrl: promotion.imageUrl ?? null,
+        code: promotion.code ?? null,
+        calculationType,
+        discountValue:
+          discountValue === null || discountValue === undefined
+            ? null
+            : Number.isFinite(Number(discountValue))
+              ? Number(discountValue)
+              : null,
+        startDate: promotion.startDate,
+        endDate: promotion.endDate,
+      },
+      products: eligible,
+    },
+  });
 }
 /* ------------------------------ carriers --------------------------------- */
 

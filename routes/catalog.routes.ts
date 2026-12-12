@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   getPublicProduct,
+  getPublicPromotion,
   listPublicBrandProducts,
   listPublicBrands,
   listPublicCarriers,
@@ -14,6 +15,7 @@ import {
   getCategoryById,
 } from "../controllers/category.controller.js";
 import { getResolvedCollections } from "../controllers/collection.controller.js";
+import { resolveContentLink } from "../controllers/content-link.controller.js";
 import { findHeroContent } from "../controllers/hero-content.controller.js";
 import { calculateShippingPrice } from "../controllers/carrier.controller.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
@@ -26,6 +28,8 @@ export const catalogRouter = Router();
 catalogRouter.get("/products", asyncHandler(listPublicProducts));
 catalogRouter.get("/products/:id", asyncHandler(getPublicProduct));
 catalogRouter.get("/products/:id/related", asyncHandler(listRelatedProducts));
+catalogRouter.get("/resolve-link", asyncHandler(resolveContentLink));
+catalogRouter.get("/promotions/:id", asyncHandler(getPublicPromotion));
 catalogRouter.get("/brands", asyncHandler(listPublicBrands));
 catalogRouter.get("/brands/:id/products", asyncHandler(listPublicBrandProducts));
 catalogRouter.get("/categories/tree", asyncHandler(getCategoriesForTree));
