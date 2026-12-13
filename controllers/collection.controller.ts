@@ -585,7 +585,13 @@ export async function fetchAvailableItems(
   if (req.seller && targetType === "Product") {
     const allowed = await getStoreProductIdSet(req.seller.id);
     filter._id = { $in: selectedIds.length ? selectedIds.filter((id) => allowed.has(id)) : [...allowed] };
-    if (!selectedIds.length && search.trim().length < 2) {
+    // Storefront pickers ask for the full (bounded) product list with all=1;
+    // search stays gated behind two characters to keep reads cheap.
+    if (
+      !selectedIds.length &&
+      search.trim().length < 2 &&
+      String(req.query.all ?? "") !== "1"
+    ) {
       res.json({ data: [] });
       return;
     }
@@ -620,6 +626,7 @@ export async function fetchAvailableItems(
       _id: String(doc._id),
       name: doc.name || "Untitled",
       imageUrl: cfg.image(doc) ?? null,
+      ...(targetType === "Product" ? { price: Number(doc.price) || 0 } : {}),
     })),
   });
 }
