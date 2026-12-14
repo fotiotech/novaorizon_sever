@@ -54,6 +54,7 @@ import { financeRouter } from "./finance.routes.js";
 import { customerRouter, reviewRouter } from "./customer.routes.js";
 import { sellerRouter } from "./seller.routes.js";
 import { storeRouter } from "./store.routes.js";
+import { auditLogRouter } from "./audit-log.routes.js";
 
 export const apiRouter = Router();
 
@@ -113,3 +114,4 @@ apiRouter.use("/facebook-ads", facebookAdsRouter);
 apiRouter.use("/monetbil", monetbilRouter);
 apiRouter.use("/events", eventRouter);
 apiRouter.use("/notifications", notificationRouter);
+apiRouter.use("/audit-logs", auditLogRouter);

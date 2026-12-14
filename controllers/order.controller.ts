@@ -11,6 +11,7 @@ import {
   releaseOrderReservations,
   restockOrderItem,
 } from "../utils/inventory.js";
+import { recordAudit } from "../utils/audit-log.js";
 import {
   canTransition,
   nextStatuses,
@@ -552,6 +553,18 @@ export async function updateOrderStatus(
     });
   }
 
+  await recordAudit(req, {
+    action: "order.status_changed",
+    entityType: "order",
+    entityId: order.orderNumber,
+    summary: `Order ${order.orderNumber} moved to ${order.orderStatus}`,
+    metadata: {
+      orderStatus: order.orderStatus,
+      paymentStatus: order.paymentStatus,
+      note: (req.body?.note ?? "").toString().slice(0, 300) || null,
+    },
+  });
+
   res.json({ success: true, data: order.toObject() });
 }
 
@@ -778,6 +791,13 @@ export async function resolveReturnRequest(
       type: "order",
       data: { returnStatus: "items_verified", orderStatus: "returned", refundStatus: "pending", refundAmount: order.refundAmount },
     }).catch((error) => console.error("[resolveReturnRequest] verification notification failed:", error));
+    await recordAudit(req, {
+      action: "order.return_verified",
+      entityType: "order",
+      entityId: order.orderNumber,
+      summary: `Returned items verified for order ${order.orderNumber}`,
+      metadata: { refundAmount: order.refundAmount },
+    });
     res.json({ success: true, data: order.toObject() });
     return;
   }
@@ -837,6 +857,14 @@ export async function resolveReturnRequest(
       },
     }).catch((err) => {
       console.error("[resolveReturnRequest] approval notification failed:", err);
+    });
+
+    await recordAudit(req, {
+      action: "order.return_approved",
+      entityType: "order",
+      entityId: order.orderNumber,
+      summary: `Return approved for order ${order.orderNumber}`,
+      metadata: { refundAmount },
     });
 
     res.json({ success: true, data: updated?.toObject() });

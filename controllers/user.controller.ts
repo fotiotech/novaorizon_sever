@@ -4,6 +4,7 @@ import Customer from "../models/Customer.js";
 import { connection } from "../config/db.js";
 import { AppError } from "../middleware/error.middleware.js";
 import { AuthRequest } from "../types/auth.js";
+import { recordAudit } from "../utils/audit-log.js";
 
 const ALLOWED_ROLES = ["customer", "seller", "admin", "support"] as const;
 type AllowedRole = (typeof ALLOWED_ROLES)[number];
@@ -52,6 +53,14 @@ export async function updateUserRole(
   );
 
   if (!user) throw new AppError("User not found", 404);
+
+  await recordAudit(req, {
+    action: "user.role_changed",
+    entityType: "user",
+    entityId: String(id),
+    summary: `Role for ${user.email ?? id} set to ${role}`,
+    metadata: { role, permissions: sanitizedPermissions },
+  });
 
   res.json({
     success: true,

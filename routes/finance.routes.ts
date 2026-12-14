@@ -1,9 +1,13 @@
 import { Router } from "express";
 import {
+  createExpense,
+  deleteExpense,
   exportFinancialData,
   getChartData,
   getFinancialStats,
   getTransactions,
+  listExpenses,
+  updateExpense,
   updateTransactionStatus,
 } from "../controllers/finance.controller.js";
 import { requireAdmin } from "../middleware/auth.middleware.js";
@@ -20,3 +24,9 @@ financeRouter.patch(
 );
 financeRouter.get("/charts", asyncHandler(getChartData));
 financeRouter.get("/export", asyncHandler(exportFinancialData));
+
+/* Expense ledger */
+financeRouter.get("/expenses", asyncHandler(listExpenses));
+financeRouter.post("/expenses", asyncHandler(createExpense));
+financeRouter.patch("/expenses/:id", asyncHandler(updateExpense));
+financeRouter.delete("/expenses/:id", asyncHandler(deleteExpense));

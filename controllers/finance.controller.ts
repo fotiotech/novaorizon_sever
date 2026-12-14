@@ -274,3 +274,138 @@ export async function exportFinancialData(
   );
   res.send(csv);
 }
+
+
+/* ------------------------------- expenses ------------------------------- */
+
+/** GET /api/finance/expenses - paginated expense ledger. */
+export async function listExpenses(req: Request, res: Response): Promise<void> {
+  await connection();
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+  const skip = (page - 1) * limit;
+  const status = String(req.query.status ?? "").trim();
+  const search = String(req.query.search ?? "").trim();
+
+  const query: Record<string, any> = {};
+  if (status && status !== "all") query.status = status;
+  if (search) {
+    const re = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+    query.$or = [{ description: re }, { category: re }];
+  }
+
+  const [expenses, total] = await Promise.all([
+    Expense.find(query).sort({ date: -1 }).skip(skip).limit(limit).lean(),
+    Expense.countDocuments(query),
+  ]);
+
+  res.json({
+    data: {
+      expenses: JSON.parse(JSON.stringify(expenses)),
+      total,
+      page,
+      pages: Math.ceil(total / limit) || 0,
+    },
+  });
+}
+
+/** POST /api/finance/expenses - record an expense. */
+export async function createExpense(req: Request, res: Response): Promise<void> {
+  await connection();
+  const description = String(req.body?.description ?? "").trim();
+  const amount = Number(req.body?.amount ?? 0);
+  const category = String(req.body?.category ?? "").trim() || "General";
+  const receipt = String(req.body?.receipt ?? "").trim() || null;
+  const date = req.body?.date ? new Date(req.body.date) : new Date();
+  const status = String(req.body?.status ?? "pending");
+
+  if (!description) {
+    throw new ValidationError({ description: ["Description is required"] });
+  }
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new ValidationError({ amount: ["Amount must be greater than zero"] });
+  }
+  if (Number.isNaN(date.getTime())) {
+    throw new ValidationError({ date: ["Invalid date"] });
+  }
+  if (!["pending", "approved", "rejected"].includes(status)) {
+    throw new ValidationError({ status: ["Invalid expense status"] });
+  }
+
+  const expense = await Expense.create({
+    category,
+    description,
+    amount,
+    date,
+    receipt,
+    status: status as "pending" | "approved" | "rejected",
+    createdBy: req.user?.id ?? null,
+  });
+
+  res
+    .status(201)
+    .json({ success: true, data: JSON.parse(JSON.stringify(expense)) });
+}
+
+/** PATCH /api/finance/expenses/:id - update or approve/reject an expense. */
+export async function updateExpense(req: Request, res: Response): Promise<void> {
+  await connection();
+  const id = String(req.params.id ?? "");
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new ValidationError({ id: ["Invalid expense id"] });
+  }
+
+  const existing = await Expense.findById(id);
+  if (!existing) throw new AppError("Expense not found", 404);
+
+  const body = req.body ?? {};
+  if (body.description !== undefined) {
+    const description = String(body.description ?? "").trim();
+    if (!description) {
+      throw new ValidationError({ description: ["Description is required"] });
+    }
+    existing.description = description;
+  }
+  if (body.category !== undefined) {
+    existing.category = String(body.category ?? "").trim() || "General";
+  }
+  if (body.amount !== undefined) {
+    const amount = Number(body.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new ValidationError({ amount: ["Amount must be greater than zero"] });
+    }
+    existing.amount = amount;
+  }
+  if (body.date !== undefined) {
+    const date = new Date(body.date);
+    if (Number.isNaN(date.getTime())) {
+      throw new ValidationError({ date: ["Invalid date"] });
+    }
+    existing.date = date;
+  }
+  if (body.receipt !== undefined) {
+    existing.receipt = String(body.receipt ?? "").trim() || null;
+  }
+  if (body.status !== undefined) {
+    const status = String(body.status);
+    if (!["pending", "approved", "rejected"].includes(status)) {
+      throw new ValidationError({ status: ["Invalid expense status"] });
+    }
+    existing.status = status as "pending" | "approved" | "rejected";
+  }
+
+  await existing.save();
+  res.json({ success: true, data: JSON.parse(JSON.stringify(existing)) });
+}
+
+/** DELETE /api/finance/expenses/:id */
+export async function deleteExpense(req: Request, res: Response): Promise<void> {
+  await connection();
+  const id = String(req.params.id ?? "");
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new ValidationError({ id: ["Invalid expense id"] });
+  }
+  const deleted = await Expense.findByIdAndDelete(id);
+  if (!deleted) throw new AppError("Expense not found", 404);
+  res.json({ success: true });
+}
