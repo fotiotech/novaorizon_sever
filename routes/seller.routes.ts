@@ -44,6 +44,13 @@ import {
   getMyStoreCarriers,
   updateMyStoreCarrier,
 } from "../controllers/carrier.controller.js";
+import {
+  getSellerOnboarding,
+  saveSellerOnboardingAccount,
+  saveSellerOnboardingPayment,
+  saveSellerOnboardingStore,
+  submitSellerOnboarding,
+} from "../controllers/seller-onboarding.controller.js";
 import { updateSellerCreatedProduct } from "../controllers/product.controller.js";
 import {
   requireAdmin,
@@ -64,6 +71,31 @@ sellerRouter.post("/me/carriers", requireActiveSeller, asyncHandler(createMyStor
 sellerRouter.patch("/me/carriers/:carrierId", requireActiveSeller, asyncHandler(updateMyStoreCarrier));
 sellerRouter.delete("/me/carriers/:carrierId", requireActiveSeller, asyncHandler(deleteMyStoreCarrier));
 sellerRouter.post("/apply", requireStoreAccount, asyncHandler(applyAsSeller));
+sellerRouter.get(
+  "/onboarding",
+  requireStoreAccount,
+  asyncHandler(getSellerOnboarding),
+);
+sellerRouter.patch(
+  "/onboarding/account",
+  requireStoreAccount,
+  asyncHandler(saveSellerOnboardingAccount),
+);
+sellerRouter.patch(
+  "/onboarding/store",
+  requireStoreAccount,
+  asyncHandler(saveSellerOnboardingStore),
+);
+sellerRouter.patch(
+  "/onboarding/payment",
+  requireStoreAccount,
+  asyncHandler(saveSellerOnboardingPayment),
+);
+sellerRouter.post(
+  "/onboarding/submit",
+  requireStoreAccount,
+  asyncHandler(submitSellerOnboarding),
+);
 sellerRouter.get("/me/payout-details", requireSellerStoreMember, asyncHandler(getMySellerPayoutDetails));
 sellerRouter.patch("/me/payout-details", requireSellerStoreMember, asyncHandler(updateMySellerPayoutDetails));
 sellerRouter.get("/me/payout-batches", requireSellerStoreMember, asyncHandler(getMySellerPayoutBatches));
