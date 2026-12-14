@@ -23,6 +23,7 @@ const PageValidationSchema = z.object({
   metaTitle: z.string().max(60).optional().default(""),
   metaDescription: z.string().max(160).optional().default(""),
   metaKeywords: z.array(z.string()).optional().default([]),
+  translations: z.any().optional(),
   status: z.enum(["draft", "review", "published", "archived"]).default("draft"),
   publishedAt: z.string().datetime().nullable().optional(),
   author: z.string().nullable().optional(),
@@ -35,7 +36,75 @@ function preprocess(raw: any) {
   const out = { ...raw };
   if (out.publishedAt === "") out.publishedAt = null;
   if (out.author === "") out.author = null;
+  if (typeof out.translations === "string" && out.translations.trim()) {
+    try {
+      out.translations = JSON.parse(out.translations);
+    } catch {
+      out.translations = {};
+    }
+  }
   return out;
+}
+
+const KNOWN_PAGE_LOCALES = ["fr"] as const;
+type KnownPageLocale = (typeof KNOWN_PAGE_LOCALES)[number];
+
+function sanitizeTranslations(raw: any): Record<string, any> {
+  if (!raw || typeof raw !== "object") return {};
+  const result: Record<string, any> = {};
+  for (const locale of KNOWN_PAGE_LOCALES) {
+    const entry = raw[locale];
+    if (!entry || typeof entry !== "object") continue;
+    const clean: Record<string, any> = {};
+    const strings: Array<keyof typeof clean> = [
+      "title",
+      "excerpt",
+      "content",
+      "metaTitle",
+      "metaDescription",
+    ];
+    for (const key of strings) {
+      const value = entry[key];
+      if (typeof value === "string" && value.trim()) {
+        clean[key] = value.trim();
+      }
+    }
+    if (Array.isArray(entry.metaKeywords)) {
+      clean.metaKeywords = entry.metaKeywords
+        .map((keyword: unknown) => String(keyword ?? "").trim())
+        .filter(Boolean)
+        .slice(0, 30);
+    }
+    if (Object.keys(clean).length > 0) result[locale] = clean;
+  }
+  return result;
+}
+
+function pageLocale(req: Request): KnownPageLocale | null {
+  const raw = String(req.query.locale ?? "").trim().toLowerCase();
+  return (KNOWN_PAGE_LOCALES as readonly string[]).includes(raw)
+    ? (raw as KnownPageLocale)
+    : null;
+}
+
+/** Overlay a locale's content over the English root fields for public reads. */
+function localizePage(doc: any, locale: KnownPageLocale | null) {
+  if (!doc) return doc;
+  const translated = locale ? doc.translations?.[locale] : null;
+  if (!translated) return doc;
+  return {
+    ...doc,
+    title: translated.title || doc.title,
+    excerpt: translated.excerpt ?? doc.excerpt,
+    content: translated.content ?? doc.content,
+    metaTitle: translated.metaTitle || doc.metaTitle,
+    metaDescription: translated.metaDescription || doc.metaDescription,
+    metaKeywords:
+      Array.isArray(translated.metaKeywords) && translated.metaKeywords.length
+        ? translated.metaKeywords
+        : doc.metaKeywords,
+    contentLocale: locale,
+  };
 }
 
 function serializePage(doc: any) {
@@ -70,6 +139,9 @@ export async function createPage(req: Request, res: Response): Promise<void> {
   }
 
   const pageData: any = { ...data };
+  if (data.translations !== undefined) {
+    pageData.translations = sanitizeTranslations(data.translations);
+  }
   if (pageData.publishedAt)
     pageData.publishedAt = new Date(pageData.publishedAt);
   else delete pageData.publishedAt;
@@ -106,6 +178,9 @@ export async function updatePage(req: Request, res: Response): Promise<void> {
   }
 
   const updateData: any = { ...data };
+  if (data.translations !== undefined) {
+    updateData.translations = sanitizeTranslations(data.translations);
+  }
 
   // FIXED: only touch publishedAt when the caller explicitly provided it.
   // The original forced `null` on every update, un-publishing live pages.
@@ -144,24 +219,29 @@ export async function deletePage(req: Request, res: Response): Promise<void> {
 
 /** Public: published page slugs for the storefront sitemap. */
 export async function listPublishedPages(
-  _req: Request,
+  req: Request,
   res: Response,
 ): Promise<void> {
   await connection();
+  const locale = pageLocale(req);
   const pages = await Page.find({ status: "published" })
-    .select("_id title slug updatedAt")
+    .select("_id title slug updatedAt translations")
     .sort({ updatedAt: -1 })
     .lean();
   res.json({
-    data: pages.map((page: any) => ({
-      _id: String(page._id),
-      title: String(page.title ?? ""),
-      slug: String(page.slug ?? ""),
-      updatedAt:
-        page.updatedAt instanceof Date
-          ? page.updatedAt.toISOString()
-          : (page.updatedAt ?? null),
-    })),
+    data: pages.map((page: any) => {
+      const localized = localizePage(page, locale);
+      return {
+        _id: String(page._id),
+        title: String(localized.title ?? ""),
+        slug: String(page.slug ?? ""),
+        updatedAt:
+          page.updatedAt instanceof Date
+            ? page.updatedAt.toISOString()
+            : (page.updatedAt ?? null),
+        contentLocale: localized.contentLocale ?? "en",
+      };
+    }),
   });
 }
 
@@ -194,5 +274,5 @@ export async function getPageBySlug(
   await connection();
   const page = await Page.findOne({ slug, status: "published" }).lean();
   if (!page) throw new AppError("Page not found", 404);
-  res.json({ data: serializePage(page) });
+  res.json({ data: serializePage(localizePage(page, pageLocale(req))) });
 }

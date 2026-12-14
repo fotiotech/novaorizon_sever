@@ -3,6 +3,7 @@ import Product from "../models/Product.js";
 import { connection } from "../config/db.js";
 import { getVoyageClient } from "./voyage.js";
 import { EMBEDDING_MODEL, EMBEDDING_DIMENSIONS } from "./embedding.js";
+import { localizeProduct, type ProductLocale } from "./product-locale.js";
 
 /**
  * Storefront search — ported from the Next app.
@@ -113,6 +114,7 @@ export async function semanticSearch(
   query: string,
   filters: SemanticSearchFilters = {},
   limit = 20,
+  locale: string | null = null,
 ): Promise<SemanticSearchResult> {
   await connection();
 
@@ -275,7 +277,7 @@ export async function semanticSearch(
     return {
       hits: rows.map((r: any) => ({
         _id: r._id.toString(),
-        _source: r,
+        _source: localizeProduct(r, locale as ProductLocale | null),
         score: r.score ?? 0,
       })),
       total: { value: rows.length },
@@ -291,6 +293,7 @@ export async function searchProducts(
   filters: any[] = [],
   page = 1,
   size = 20,
+  locale: string | null = null,
 ) {
   await connection();
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
@@ -480,7 +483,7 @@ export async function searchProducts(
   return {
     hits: hits.map((hit: any) => ({
       _id: hit._id.toString(),
-      _source: hit,
+      _source: localizeProduct(hit, locale as ProductLocale | null),
     })),
     total: { value: total },
     aggregations: {

@@ -73,6 +73,15 @@ export interface IProduct {
   images: string[];
   description: string;
   shortDescription: string;
+  /** Optional localized overrides; English lives in the canonical fields. */
+  translations?: Record<
+    string,
+    {
+      name?: string;
+      shortDescription?: string;
+      description?: string;
+    }
+  >;
   variants: IVariant[];
   carrier?: Types.ObjectId | null;
   relatedProducts: IRelatedProduct[];
@@ -162,6 +171,7 @@ const ProductSchema = new Schema(
     images: { type: [String], default: [] },
     description: { type: String, default: "" },
     shortDescription: { type: String, default: "" },
+    translations: { type: Schema.Types.Mixed, default: {} },
     variants: { type: [Schema.Types.Mixed], default: [] },
     carrier: { type: Schema.Types.ObjectId, ref: "Carrier", default: null },
     relatedProducts: {

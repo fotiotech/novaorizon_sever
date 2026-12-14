@@ -24,6 +24,7 @@ import { buildProductQueryFromScope } from "../utils/content-query.js";
 import { promotionMatchesProduct } from "../utils/promotion-rules.js";
 import { attachPromotionCollectionMembership } from "../utils/promotion-membership.js";
 import { getStoreProductIdSet } from "../utils/store-catalog-scope.js";
+import { localizeProduct, productLocale } from "../utils/product-locale.js";
 
 /**
  * Public, read-only catalogue surface for the storefront.
@@ -36,7 +37,7 @@ import { getStoreProductIdSet } from "../utils/store-catalog-scope.js";
 const HIDDEN_STATUSES: Array<"draft" | "inactive"> = ["draft", "inactive"];
 
 const LIST_FIELDS =
-  "name slug sku images price listPrice quantity brand categoryId tags status createdAt updatedAt hasVariants variants";
+  "name slug sku images price listPrice quantity brand categoryId tags status createdAt updatedAt hasVariants variants translations";
 
 /** Add approved seller listings to the shared product response. The public
  * storefront uses the lowest-priced available listing as its default offer;
@@ -227,9 +228,16 @@ export async function listPublicProducts(
     if (promotions.length > 0) product.badge = promotions[0].label;
   }
 
+  const locale = productLocale(req);
   res.json({
     data: {
-      products: JSON.parse(JSON.stringify(products)),
+      products: JSON.parse(
+        JSON.stringify(
+          locale
+            ? (products as any[]).map((product) => localizeProduct(product, locale))
+            : products,
+        ),
+      ),
       total,
       page,
       pageSize,
@@ -293,7 +301,7 @@ export async function getPublicProduct(
   );
   plain.pricing = resolveRenderPricing(plain, plain.renderPromotions);
 
-  res.json({ data: plain });
+  res.json({ data: localizeProduct(plain, productLocale(req)) });
 }
 
 /* ----------------------------- related ----------------------------------- */
@@ -345,7 +353,16 @@ export async function listRelatedProducts(
     if (promotions.length > 0) product.badge = promotions[0].label;
   }
 
-  res.json({ data: JSON.parse(JSON.stringify(related)) });
+  const locale = productLocale(req);
+  res.json({
+    data: JSON.parse(
+      JSON.stringify(
+        locale
+          ? (related as any[]).map((product) => localizeProduct(product, locale))
+          : related,
+      ),
+    ),
+  });
 }
 /* ------------------------------- brands ---------------------------------- */
 
@@ -395,7 +412,16 @@ export async function listPublicBrandProducts(
 
   await attachSellerOffers(products as any[], storeId || undefined);
 
-  res.json({ data: JSON.parse(JSON.stringify(products)) });
+  const locale = productLocale(req);
+  res.json({
+    data: JSON.parse(
+      JSON.stringify(
+        locale
+          ? (products as any[]).map((product) => localizeProduct(product, locale))
+          : products,
+      ),
+    ),
+  });
 }
 
 /** Public promotion detail with only currently active, eligible catalogue items. */
@@ -512,6 +538,54 @@ export async function listPublicCarriers(
 /* ------------------------------- blocks ---------------------------------- */
 
 /**
+ * Localizes product cards inside resolved content blocks (home/pdp/store
+ * rails). Items reference products by id, so the translation overlay happens
+ * after block resolution.
+ */
+async function localizeBlockItems(
+  blocks: any[],
+  locale: string,
+): Promise<any[]> {
+  const items: any[] = [];
+  for (const block of blocks) {
+    if (Array.isArray(block?.items)) items.push(...block.items);
+    if (Array.isArray(block?.tabs)) {
+      for (const tab of block.tabs) {
+        if (Array.isArray(tab?.items)) items.push(...tab.items);
+      }
+    }
+  }
+  const productItems = items.filter(
+    (item: any) => item?.contentType === "Product" && item?._id,
+  );
+  if (productItems.length === 0) return blocks;
+
+  const docs = await Product.find({
+    _id: { $in: productItems.map((item: any) => item._id) },
+  })
+    .select("translations")
+    .lean();
+  const translations = new Map<string, any>(
+    docs.map((doc: any) => [String(doc._id), doc.translations?.[locale]]),
+  );
+
+  for (const item of productItems) {
+    const translated = translations.get(String(item._id));
+    if (!translated) continue;
+    if (typeof translated.name === "string" && translated.name.trim()) {
+      item.name = translated.name;
+    }
+    if (
+      typeof translated.shortDescription === "string" &&
+      translated.shortDescription.trim()
+    ) {
+      item.description = translated.shortDescription;
+    }
+  }
+  return blocks;
+}
+
+/**
  * GET /api/catalog/blocks?location=Home
  *
  * Returns the *resolved* blocks for a storefront location: items and banners
@@ -576,5 +650,7 @@ export async function listResolvedBlocks(
       ((r.items?.length ?? 0) > 0 || (r.banners?.length ?? 0) > 0),
   );
 
-  res.json({ data: JSON.parse(JSON.stringify(blocks)) });
+  const locale = productLocale(req);
+  const localized = locale ? await localizeBlockItems(blocks, locale) : blocks;
+  res.json({ data: JSON.parse(JSON.stringify(localized)) });
 }

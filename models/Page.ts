@@ -2,6 +2,15 @@ import mongoose, { Schema, Types, Model, HydratedDocument } from "mongoose";
 
 export type PageStatus = "draft" | "review" | "published" | "archived";
 
+export interface PageTranslation {
+  title?: string;
+  excerpt?: string;
+  content?: string;
+  metaTitle?: string;
+  metaDescription?: string;
+  metaKeywords?: string[];
+}
+
 export interface IPage {
   title: string;
   slug: string;
@@ -11,6 +20,7 @@ export interface IPage {
   metaTitle?: string;
   metaDescription?: string;
   metaKeywords?: string[];
+  translations?: { fr?: PageTranslation };
   status: PageStatus;
   publishedAt?: Date | null;
   author?: Types.ObjectId | null;
@@ -59,6 +69,9 @@ const PageSchema = new Schema<IPage, PageModel>(
       default: "",
     },
     metaKeywords: { type: [String], default: [] },
+    // Localized content overrides. English lives in the root fields; French
+    // (and future locales) are stored per-locale and applied by the public API.
+    translations: { type: Schema.Types.Mixed, default: {} },
     status: {
       type: String,
       enum: ["draft", "review", "published", "archived"],

@@ -129,11 +129,16 @@ export async function postSearchProducts(
   res: Response,
 ): Promise<void> {
   const body = req.body ?? {};
+  const locale =
+    typeof body.locale === "string"
+      ? body.locale
+      : String(req.query.locale ?? "") || null;
   const result = await searchProducts(
     String(body.query ?? ""),
     Array.isArray(body.filters) ? body.filters : [],
     Number(body.page) || 1,
     Number(body.size) || 20,
+    locale,
   );
   res.json({ data: result });
 }
@@ -144,10 +149,15 @@ export async function postSemanticSearch(
   res: Response,
 ): Promise<void> {
   const body = req.body ?? {};
+  const locale =
+    typeof body.locale === "string"
+      ? body.locale
+      : String(req.query.locale ?? "") || null;
   const result = await semanticSearch(
     String(body.query ?? ""),
     body.filters ?? {},
     Number(body.limit) || 20,
+    locale,
   );
   res.json({ data: result });
 }

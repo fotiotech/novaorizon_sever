@@ -24,6 +24,7 @@ import { embedProduct } from "../utils/embedProduct.js";
 import { buildEmbeddingText } from "../utils/embedding.js";
 import { deleteS3Object } from "../utils/s3.js";
 import { isValidBarcode } from "../utils/barcode.js";
+import { sanitizeProductTranslations } from "../utils/product-locale.js";
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
@@ -519,6 +520,10 @@ async function prepareProductPayload(formData: any): Promise<PrepareResult> {
     status: normalizeStatus(data.status),
     updatedAt: new Date(),
   };
+
+  if (data.translations !== undefined) {
+    payload.translations = sanitizeProductTranslations(data.translations);
+  }
 
   delete payload.brand;
   delete payload.carrier;
