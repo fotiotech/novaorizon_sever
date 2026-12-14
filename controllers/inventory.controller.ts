@@ -1,43 +1,64 @@
 import type { Request, Response } from "express";
+import mongoose from "mongoose";
 import Product from "../models/Product.js";
+import SellerListing from "../models/SellerListing.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
+import {
+  buildInventoryItem,
+  planInventoryUpdate,
+  summarizeInventory,
+  type InventoryItem,
+} from "../utils/inventory-stock.js";
+
+const PRODUCT_FIELDS =
+  "_id name sku quantity reserved lowStockThreshold status updatedAt hasVariants variants variantThemes";
+
+function paramValue(req: Request, key: string): string {
+  const raw = req.params[key];
+  return Array.isArray(raw) ? raw[0] : raw;
+}
+
+/**
+ * Inventory view: canonical product stock (single pool or per-variant) plus
+ * seller-offer stock, combined for the admin stock screens.
+ */
+async function loadInventoryItems(
+  filter: Record<string, any> = {},
+): Promise<InventoryItem[]> {
+  const products = await Product.find(filter)
+    .select(PRODUCT_FIELDS)
+    .sort({ name: 1 })
+    .lean();
+  if (products.length === 0) return [];
+
+  const listings = await SellerListing.find({
+    productId: { $in: products.map((product: any) => product._id) },
+  })
+    .populate({ path: "sellerId", select: "businessName slug status" })
+    .sort({ createdAt: -1 })
+    .lean();
+
+  const listingsByProduct = new Map<string, any[]>();
+  for (const listing of listings as any[]) {
+    const key = String(listing.productId);
+    const rows = listingsByProduct.get(key) ?? [];
+    rows.push(listing);
+    listingsByProduct.set(key, rows);
+  }
+
+  return products.map((product: any) =>
+    buildInventoryItem(product, listingsByProduct.get(String(product._id)) ?? []),
+  );
+}
 
 export async function getInventory(
   _req: Request,
   res: Response,
 ): Promise<void> {
   await connection();
-
-  const inventoryData = await Product.find(
-    {},
-    {
-      _id: 1,
-      name: 1,
-      sku: 1,
-      quantity: 1,
-      lowStockThreshold: 1,
-      status: 1,
-      updatedAt: 1,
-    },
-  ).lean();
-
-  res.json({
-    data: inventoryData.map((item: any) => ({
-      product_id: item._id.toString(),
-      productName: item.name,
-      sku: item.sku,
-      stockQuantity: item.quantity || 0,
-      lowStockThreshold: item.lowStockThreshold || 10,
-      stockStatus:
-        item.quantity <= 0
-          ? "out_of_stock"
-          : item.quantity <= (item.lowStockThreshold ?? 10)
-            ? "low_stock"
-            : "in_stock",
-      lastUpdated: item.updatedAt || new Date(),
-    })),
-  });
+  const items = await loadInventoryItems();
+  res.json({ data: items });
 }
 
 export async function updateInventory(
@@ -45,37 +66,64 @@ export async function updateInventory(
   res: Response,
 ): Promise<void> {
   await connection();
-  const productId = Array.isArray(req.params.productId)
-    ? req.params.productId[0]
-    : req.params.productId;
-  const { quantity, lowStockThreshold } = req.body ?? {};
-
+  const productId = paramValue(req, "productId");
+  if (!mongoose.Types.ObjectId.isValid(productId)) {
+    throw new ValidationError({ productId: ["Invalid product ID."] });
+  }
   const product = await Product.findById(productId);
   if (!product) throw new AppError("Product not found", 404);
 
-  const nextQuantity = Number(quantity);
-  if (!Number.isFinite(nextQuantity) || nextQuantity < 0) {
-    throw new ValidationError({ quantity: ["Must be a non-negative number"] });
+  const listings = await SellerListing.find({ productId: product._id }).lean();
+  const plan = planInventoryUpdate(product.toObject(), listings as any[], req.body ?? {});
+  if (Object.keys(plan.errors).length > 0) {
+    throw new ValidationError(plan.errors);
   }
-  const nextThreshold =
-    lowStockThreshold !== undefined
-      ? Number(lowStockThreshold)
-      : Number(product.lowStockThreshold ?? 10);
 
-  product.quantity = nextQuantity;
-  product.lowStockThreshold = nextThreshold;
+  // Apply canonical platform stock.
+  if (plan.lowStockThreshold !== undefined) {
+    product.lowStockThreshold = plan.lowStockThreshold;
+  }
+  if (plan.productQuantity !== undefined) {
+    product.quantity = plan.productQuantity;
+  }
+  if (plan.variantQuantities && plan.variantQuantities.length > 0) {
+    for (const update of plan.variantQuantities) {
+      const target = product.variants[update.index];
+      if (target) target.quantity = update.quantity;
+    }
+    product.markModified("variants");
+  }
+  if (product.hasVariants === true && Array.isArray(product.variants) && product.variants.length > 0) {
+    // Keep the root total in sync with per-variant stock.
+    product.quantity = product.variants.reduce(
+      (sum: number, variant: any) => sum + Math.max(0, Number(variant?.quantity) || 0),
+      0,
+    );
+  }
   await product.save();
 
+  // Apply seller-offer stock updates (reserved units are protected by the planner).
+  for (const update of plan.listingUpdates ?? []) {
+    const listing = await SellerListing.findById(update.listingId);
+    if (!listing) continue;
+    if (update.quantity !== undefined) {
+      listing.quantity = update.quantity;
+    }
+    if (update.variants && update.variants.length > 0) {
+      for (const variantUpdate of update.variants) {
+        const target = listing.variants[variantUpdate.index];
+        if (target) target.quantity = variantUpdate.quantity;
+      }
+      listing.markModified("variants");
+    }
+    await listing.save();
+  }
+
+  const [item] = await loadInventoryItems({ _id: product._id });
   res.json({
     data: {
+      ...(item ?? {}),
       message: "Success",
-      stockStatus:
-        nextQuantity <= 0
-          ? "out_of_stock"
-          : nextQuantity <= nextThreshold
-            ? "low_stock"
-            : "in_stock",
-      lastUpdated: product.updatedAt,
     },
   });
 }
@@ -85,43 +133,6 @@ export async function getInventoryStats(
   res: Response,
 ): Promise<void> {
   await connection();
-
-  const stats = await Product.aggregate([
-    {
-      $group: {
-        _id: {
-          $cond: [
-            { $lte: ["$quantity", 0] },
-            "out_of_stock",
-            {
-              $cond: [
-                { $lte: ["$quantity", "$lowStockThreshold"] },
-                "low_stock",
-                "in_stock",
-              ],
-            },
-          ],
-        },
-        count: { $sum: 1 },
-        totalStock: { $sum: "$quantity" },
-      },
-    },
-  ]);
-
-  const lowStockAlerts = await Product.find(
-    { $expr: { $lte: ["$quantity", "$lowStockThreshold"] } },
-    { name: 1, sku: 1, quantity: 1, lowStockThreshold: 1 },
-  )
-    .limit(5)
-    .lean();
-
-  res.json({
-    data: {
-      stats: stats.reduce((acc: any, curr: any) => {
-        acc[curr._id] = { count: curr.count, totalStock: curr.totalStock };
-        return acc;
-      }, {}),
-      lowStockAlerts,
-    },
-  });
+  const items = await loadInventoryItems();
+  res.json({ data: summarizeInventory(items) });
 }

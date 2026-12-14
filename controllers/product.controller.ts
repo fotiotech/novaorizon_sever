@@ -25,6 +25,7 @@ import { buildEmbeddingText } from "../utils/embedding.js";
 import { deleteS3Object } from "../utils/s3.js";
 import { isValidBarcode } from "../utils/barcode.js";
 import { sanitizeProductTranslations } from "../utils/product-locale.js";
+import { attachSellerOffers } from "./catalog.controller.js";
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
@@ -779,7 +780,21 @@ export async function findProducts(req: Request, res: Response): Promise<void> {
     );
   }
   const q = String(req.query.q ?? "").trim();
-  if (q) filter.$text = { $search: q };
+  if (q) {
+    // Products have no `$text` index; a text query would make every admin
+    // product search fail. Match the common identifiers with a safe regex.
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const matcher = new RegExp(escaped, "i");
+    filter.$or = [
+      { name: matcher },
+      { sku: matcher },
+      { tags: matcher },
+      { normalizedBarcode: matcher },
+      { "productCode.value": matcher },
+      { "variants.sku": matcher },
+      { "variants.normalizedBarcode": matcher },
+    ];
+  }
 
   const sort: Record<string, any> = { [sortField]: sortDir };
 
@@ -830,6 +845,17 @@ export async function findProducts(req: Request, res: Response): Promise<void> {
         ratingAverage: 1,
         ratingCount: 1,
         stats: 1,
+        // Catalog editing/review surfaces need these fields; the translator
+        // editor and the admin app product details read them from this list.
+        hasVariants: 1,
+        variants: 1,
+        variantThemes: 1,
+        variantValues: 1,
+        productCode: 1,
+        normalizedBarcode: 1,
+        reviewStatus: 1,
+        reviewNote: 1,
+        translations: 1,
         categoryId: {
           $cond: [
             { $ifNull: ["$_cat._id", false] },
@@ -852,6 +878,12 @@ export async function findProducts(req: Request, res: Response): Promise<void> {
     Product.aggregate(pipeline).exec(),
     Product.countDocuments(filter),
   ]);
+
+  // Attach store offers for the admin product details view without replacing
+  // the catalog's canonical price/quantity (unlike public storefront reads).
+  await attachSellerOffers(rows as any[], undefined, {
+    preserveCanonicalPricing: true,
+  });
 
   res.json({
     data: {
@@ -1507,6 +1539,21 @@ export async function updateProductQuantity(
   }
 
   await connection();
+  const existing = await Product.findById(pid)
+    .select("hasVariants variants")
+    .lean();
+  if (!existing) throw new AppError("Product not found", 404);
+  if (
+    existing.hasVariants === true &&
+    Array.isArray(existing.variants) &&
+    existing.variants.length > 0
+  ) {
+    throw new ValidationError({
+      quantity: [
+        "This product has variants. Update variant stock from Inventory.",
+      ],
+    });
+  }
   const product = await Product.findByIdAndUpdate(
     pid,
     { $set: { quantity, updatedAt: new Date() } },
@@ -1549,6 +1596,21 @@ export async function updateProductStockLevel(
   }
 
   await connection();
+  const existing = await Product.findById(pid)
+    .select("hasVariants variants")
+    .lean();
+  if (!existing) throw new AppError("Product not found", 404);
+  if (
+    existing.hasVariants === true &&
+    Array.isArray(existing.variants) &&
+    existing.variants.length > 0
+  ) {
+    throw new ValidationError({
+      quantity: [
+        "This product has variants. Update variant stock from Inventory.",
+      ],
+    });
+  }
   const product = await Product.findByIdAndUpdate(
     pid,
     { $set: { quantity, lowStockThreshold, updatedAt: new Date() } },

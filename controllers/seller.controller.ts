@@ -556,7 +556,7 @@ export async function listMyListings(
 ): Promise<void> {
   await connection();
   const listings = await SellerListing.find({ sellerId: sellerId(req) })
-    .populate("productId", "name slug images productCode normalizedBarcode brand categoryId status reviewStatus reviewNote hasVariants variantThemes variantValues variants +createdBySellerId")
+    .populate("productId", "name sku slug images productCode normalizedBarcode brand categoryId status reviewStatus reviewNote hasVariants variantThemes variantValues variants +createdBySellerId")
     .sort({ updatedAt: -1 })
     .lean();
   res.json({ data: listings.map((listing: any) => ({
@@ -646,6 +646,11 @@ export async function searchSellerCatalog(req: Request, res: Response): Promise<
       alreadyListed: Boolean(listing),
       canList: product.status === "active",
       createdByCurrentStore: String(product.createdBySellerId ?? "") === String(storeId),
+      canEditProduct:
+        String(product.createdBySellerId ?? "") === String(storeId) &&
+        String(product.reviewStatus ?? "") === "changes_requested",
+      reviewStatus: product.reviewStatus ?? "approved",
+      reviewNote: product.reviewNote ?? null,
     };
   }) });
 }
@@ -856,6 +861,11 @@ export async function lookupCatalogBarcode(
       listing,
       canList: product.status === "active",
       createdByCurrentStore: String(product.createdBySellerId ?? "") === String(storeId),
+      canEditProduct:
+        String(product.createdBySellerId ?? "") === String(storeId) &&
+        String(product.reviewStatus ?? "") === "changes_requested",
+      reviewStatus: product.reviewStatus ?? "approved",
+      reviewNote: product.reviewNote ?? null,
       editRequest,
     },
   });

@@ -41,8 +41,16 @@ const LIST_FIELDS =
 
 /** Add approved seller listings to the shared product response. The public
  * storefront uses the lowest-priced available listing as its default offer;
- * checkout validates stock and price again on the server. */
-async function attachSellerOffers(products: any[], storeId?: string): Promise<void> {
+ * checkout validates stock and price again on the server.
+ *
+ * Admin listings pass `preserveCanonicalPricing` so they can display store
+ * offers without replacing the catalog's own price/quantity figures. */
+export async function attachSellerOffers(
+  products: any[],
+  storeId?: string,
+  options: { preserveCanonicalPricing?: boolean } = {},
+): Promise<void> {
+  const preserveCanonicalPricing = options.preserveCanonicalPricing === true;
   if (!products.length) return;
   const byId = new Map(products.map((product) => [String(product._id), product]));
   const listings: any[] = await SellerListing.find({
@@ -116,6 +124,9 @@ async function attachSellerOffers(products: any[], storeId?: string): Promise<vo
           )
           .sort((a: any, b: any) => Number(a.price) - Number(b.price));
         if (!variantOffers.length) return variant;
+        if (preserveCanonicalPricing) {
+          return { ...variant, sellerOffers: variantOffers };
+        }
         const best = variantOffers.find((offer: any) => offer.availableQuantity > 0) ?? variantOffers[0];
         return {
           ...variant,
@@ -127,11 +138,13 @@ async function attachSellerOffers(products: any[], storeId?: string): Promise<vo
           sellerOffers: variantOffers,
         };
       });
-      product.quantity = product.variants.reduce(
-        (sum: number, variant: any) => sum + Math.max(0, Number(variant.quantity) || 0),
-        0,
-      );
-    } else {
+      if (!preserveCanonicalPricing) {
+        product.quantity = product.variants.reduce(
+          (sum: number, variant: any) => sum + Math.max(0, Number(variant.quantity) || 0),
+          0,
+        );
+      }
+    } else if (!preserveCanonicalPricing) {
       const sorted = [...offers].sort((a, b) => a.price - b.price);
       const best = sorted.find((offer) => offer.availableQuantity > 0) ?? sorted[0];
       if (best) {
