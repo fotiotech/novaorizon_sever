@@ -4,6 +4,7 @@ import {
   downloadInvoice,
   findInvoices,
   getInvoiceByOrderNumber,
+  getInvoiceDocument,
   getInvoicesByUserId,
   updateInvoiceStatus,
 } from "../controllers/invoice.controller.js";
@@ -22,3 +23,4 @@ invoiceRouter.patch(
   asyncHandler(updateInvoiceStatus),
 );
 invoiceRouter.get("/:invoiceNumber/download", asyncHandler(downloadInvoice));
+invoiceRouter.get("/:invoiceNumber/document", asyncHandler(getInvoiceDocument));

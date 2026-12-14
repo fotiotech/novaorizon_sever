@@ -8,17 +8,28 @@ import { AppError, ValidationError } from "../middleware/error.middleware.js";
 import Product from "../models/Product.js";
 import { consumeRateLimit } from "../utils/rate-limit.js";
 
-/** Admin review moderation. */
+/** Admin review moderation. Reviews are embedded on Product.reviewsRatings. */
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
   return Array.isArray(raw) ? raw[0] : raw;
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * GET /api/reviews — every review row embedded on a product, flattened into the
+ * admin table. `_id` is the composite `<productId>:<userId>` identifier.
+ *
+ * The legacy `Review` collection is never written by the storefront, so it is
+ * not consulted here (only the delete fallback still understands its ids).
+ */
 export async function listReviews(req: Request, res: Response): Promise<void> {
   await connection();
 
-  const { page = "1", limit = "10", rating, status } = req.query as Record<
+  const { page = "1", limit = "10", rating, search } = req.query as Record<
     string,
     string | undefined
   >;
@@ -26,37 +37,87 @@ export async function listReviews(req: Request, res: Response): Promise<void> {
   const limitNum = Math.min(100, Math.max(1, Number(limit) || 10));
   const skip = (pageNum - 1) * limitNum;
 
-  const query: Record<string, any> = {};
-  if (rating) query.rating = Number(rating);
-  if (status) query.status = status;
+  const ratingValue = rating ? Number(rating) : null;
+  if (
+    ratingValue !== null &&
+    (!Number.isInteger(ratingValue) || ratingValue < 1 || ratingValue > 5)
+  ) {
+    throw new ValidationError({ rating: ["Rating must be between 1 and 5"] });
+  }
+  const searchText = String(search ?? "").trim();
+  const searchRe = searchText ? new RegExp(escapeRegex(searchText), "i") : null;
 
-  const [total, reviews] = await Promise.all([
-    Review.countDocuments(query),
-    Review.find(query)
-      .populate("userId", "email firstName lastName name")
-      .populate("productId", "name")
-      .skip(skip)
-      .limit(limitNum)
-      .sort({ createdAt: -1 }),
+  const prefilter: Record<string, any> = {};
+  if (ratingValue !== null) prefilter["reviewsRatings.rating"] = ratingValue;
+  if (searchRe) {
+    prefilter.$or = [{ name: searchRe }, { "reviewsRatings.comment": searchRe }];
+  }
+
+  const pipeline: any[] = [
+    ...(Object.keys(prefilter).length ? [{ $match: prefilter }] : []),
+    { $unwind: "$reviewsRatings" },
+    {
+      $lookup: {
+        from: "users",
+        localField: "reviewsRatings.user",
+        foreignField: "_id",
+        as: "reviewUser",
+      },
+    },
+    { $addFields: { reviewUser: { $ifNull: [{ $first: "$reviewUser" }, null] } } },
+  ];
+
+  const rowMatch: Record<string, any> = {};
+  if (ratingValue !== null) rowMatch["reviewsRatings.rating"] = ratingValue;
+  const rowOr: any[] = [];
+  if (searchRe) {
+    rowOr.push(
+      { "reviewsRatings.comment": searchRe },
+      { name: searchRe },
+      { "reviewUser.name": searchRe },
+      { "reviewUser.email": searchRe },
+    );
+  }
+  if (Object.keys(rowMatch).length || rowOr.length) {
+    pipeline.push({
+      $match: { ...rowMatch, ...(rowOr.length ? { $or: rowOr } : {}) },
+    });
+  }
+  pipeline.push({
+    $addFields: {
+      reviewAt: { $ifNull: ["$reviewsRatings.createdAt", "$reviewsRatings.updatedAt"] },
+    },
+  });
+  pipeline.push({ $sort: { reviewAt: -1, "reviewsRatings._id": -1 } });
+
+  const [rows, totals] = await Promise.all([
+    Product.aggregate([...pipeline, { $skip: skip }, { $limit: limitNum }]),
+    Product.aggregate([...pipeline, { $count: "total" }]),
   ]);
+  const total = Number((totals as any[])[0]?.total ?? 0) || 0;
 
   res.json({
     data: {
-      reviews: JSON.parse(JSON.stringify(reviews)).map((r: any) => {
-        const user = r.userId ?? {};
-        const product = r.productId ?? {};
+      reviews: (rows as any[]).map((row) => {
+        const review = row.reviewsRatings ?? {};
+        const user = row.reviewUser ?? {};
         const userName =
           [user.firstName, user.lastName].filter(Boolean).join(" ").trim() ||
-          user.name ||
-          "";
+          String(user.name ?? "").trim();
+        const comment = String(review.comment ?? "");
         return {
-          ...r,
-          userId: user._id ?? r.userId,
-          productId: product._id ?? r.productId,
-          // Additive display fields so admin clients do not need extra joins.
+          _id: `${String(row._id)}:${String(review.user)}`,
+          productId: String(row._id),
+          userId: String(review.user),
+          rating: Number(review.rating) || 0,
+          comment,
+          reviewText: comment,
+          createdAt: review.createdAt ?? null,
+          updatedAt: review.updatedAt ?? review.createdAt ?? null,
+          productName: row.name ? String(row.name) : null,
           userName: userName || null,
           userEmail: user.email ?? null,
-          productName: product.name ?? null,
+          status: "approved",
         };
       }),
       total,
@@ -66,16 +127,61 @@ export async function listReviews(req: Request, res: Response): Promise<void> {
   });
 }
 
+/**
+ * DELETE /api/reviews/:id — accepts the composite `<productId>:<userId>`
+ * identifier for an embedded review, or a legacy Review ObjectId.
+ */
 export async function deleteReview(
   req: Request,
   res: Response,
 ): Promise<void> {
   const id = param(req, "id");
+  await connection();
+
+  if (id.includes(":")) {
+    const [productId, userId] = id.split(":");
+    if (
+      !mongoose.Types.ObjectId.isValid(productId) ||
+      !mongoose.Types.ObjectId.isValid(userId)
+    ) {
+      throw new ValidationError({ id: ["Invalid review id"] });
+    }
+    const product: any = await Product.findById(productId)
+      .select("reviewsRatings")
+      .lean();
+    if (!product) throw new AppError("Review not found", 404);
+
+    const rows: any[] = Array.isArray(product.reviewsRatings)
+      ? product.reviewsRatings
+      : [];
+    const remaining = rows.filter((row) => String(row.user) !== String(userId));
+    if (remaining.length === rows.length) {
+      throw new AppError("Review not found", 404);
+    }
+
+    const ratingAverage =
+      remaining.length > 0
+        ? remaining.reduce((sum, row) => sum + (Number(row.rating) || 0), 0) /
+          remaining.length
+        : 0;
+
+    await Product.updateOne(
+      { _id: productId },
+      {
+        $pull: { reviewsRatings: { user: new mongoose.Types.ObjectId(userId) } },
+        $set: { ratingCount: remaining.length, ratingAverage },
+      },
+    );
+
+    res.json({ success: true });
+    return;
+  }
+
   if (!mongoose.Types.ObjectId.isValid(id)) {
     throw new ValidationError({ id: ["Invalid review id"] });
   }
-  await connection();
 
+  // Legacy fallback for ids produced by the retired Review collection.
   const deleted = await Review.findByIdAndDelete(id);
   if (!deleted) throw new AppError("Review not found", 404);
   res.json({ success: true });

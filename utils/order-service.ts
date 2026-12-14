@@ -7,6 +7,7 @@ import {
 } from "./notification.service.js";
 import Invoice from "../models/Invoice.js";
 import PromotionUsage from "../models/PromotionUsage.js";
+import Transaction from "../models/Transaction.js";
 import { trackEvent } from "./event.service.js";
 
 export interface PaymentConfirmation {
@@ -14,6 +15,38 @@ export interface PaymentConfirmation {
   transactionId: string;
   amount?: number;
   currency?: string;
+}
+
+/**
+ * Writes the single income ledger row for a paid order. Idempotent per order so
+ * webhook retries, admin mark-paid and COD collection cannot double-count
+ * revenue.
+ */
+export async function recordOrderIncome(order: any): Promise<void> {
+  if (!order?._id) return;
+  const amount = Number(order.total);
+  if (!Number.isFinite(amount) || amount <= 0) return;
+
+  const paidAt = order.paidAt ? new Date(order.paidAt) : new Date();
+  await Transaction.findOneAndUpdate(
+    { type: "income", orderId: order._id },
+    {
+      $setOnInsert: {
+        type: "income",
+        status: "completed",
+        amount,
+        orderId: order._id,
+        orderNumber: order.orderNumber ?? null,
+        userId: order.userId ?? null,
+        description: `Payment for order #${order.orderNumber ?? order._id}`,
+        paymentMethod: String(order.paymentMethod ?? ""),
+        reference:
+          order.paymentReference ?? order.transaction_id ?? null,
+        date: Number.isFinite(paidAt.getTime()) ? paidAt : new Date(),
+      },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true },
+  );
 }
 
 /**
@@ -34,6 +67,9 @@ export async function markOrderPaid(
     // A previous confirmation may have marked the order paid before
     // fulfillment completed (e.g. a transient DB error). Retry the
     // side effects once, without deducting stock twice.
+    await recordOrderIncome(order).catch((err) => {
+      console.error("[markOrderPaid] income ledger retry failed:", err);
+    });
     if (!order.inventoryDeducted && order.inventoryStatus === "pending") {
       await fulfillOrder(order).catch((err) => {
         console.error("[markOrderPaid] retry fulfillment failed:", err);
@@ -87,6 +123,11 @@ export async function markOrderPaid(
 
   const paidOrder = await Order.findById(order._id);
   if (!paidOrder) return { ok: false, error: "Order not found" };
+
+  // Revenue ledger row: one income transaction per paid order.
+  await recordOrderIncome(paidOrder).catch((err) => {
+    console.error("[markOrderPaid] income ledger failed:", err);
+  });
 
   void notifyAdminsAboutPaymentSuccess({
     orderNumber: paidOrder.orderNumber,

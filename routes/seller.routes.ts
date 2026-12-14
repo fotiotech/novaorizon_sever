@@ -33,6 +33,7 @@ import {
   getMySellerPayoutDetails,
   getMySellerPayoutBatches,
   getAdminSellerPayoutBatches,
+  getAdminPlatformPayoutBatches,
   reconcileSellerPayout,
   reconcileSellerPayoutBatch,
   updateMySellerPayoutDetails,
@@ -91,6 +92,7 @@ sellerRouter.patch("/admin/stores/:sellerId/owner", requireAdmin, asyncHandler(t
 sellerRouter.patch("/admin/stores/:sellerId/status", requireAdmin, asyncHandler(updateAdminSellerStatus));
 sellerRouter.patch("/admin/stores/:sellerId/orders/:orderNumber/cancel", requireAdmin, asyncHandler(cancelAdminSellerFulfillment));
 sellerRouter.get("/admin/stores/:sellerId/payout-batches", requireAdmin, asyncHandler(getAdminSellerPayoutBatches));
+sellerRouter.get("/admin/payout-batches", requireAdmin, asyncHandler(getAdminPlatformPayoutBatches));
 sellerRouter.patch("/admin/payouts/:payoutId/reconcile", requireAdmin, asyncHandler(reconcileSellerPayout));
 sellerRouter.patch("/admin/payout-batches/:batchId/reconcile", requireAdmin, asyncHandler(reconcileSellerPayoutBatch));
 sellerRouter.get("/admin/brand-requests", requireAdmin, asyncHandler(listBrandRequests));

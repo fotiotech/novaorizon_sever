@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { login, logout, me, signup } from "../controllers/auth.controller.js";
+import { changePassword } from "../controllers/change-password.controller.js";
 import { deleteMyAccount } from "../controllers/delete-account.controller.js";
 import { forgotPassword } from "../controllers/forgot-password.controller.js";
 import { resetPassword } from "../controllers/reset-password.controller.js";
@@ -27,4 +28,5 @@ authRouter.post("/signup", optionalUser, asyncHandler(signup));
 
 /* ----------------------- Authenticated -------------------------- */
 authRouter.get("/me", requireUser, asyncHandler(me));
+authRouter.post("/change-password", requireUser, asyncHandler(changePassword));
 authRouter.delete("/me", requireUser, asyncHandler(deleteMyAccount));

@@ -49,6 +49,7 @@ import { integrationRouter } from "./integration.routes.js";
 import { internalRouter } from "./internal.routes.js";
 import { cronRouter } from "./cron.routes.js";
 import { checkoutRouter } from "./checkout.routes.js";
+import { customerGroupRouter } from "./customer-group.routes.js";
 import { financeRouter } from "./finance.routes.js";
 import { customerRouter, reviewRouter } from "./customer.routes.js";
 import { sellerRouter } from "./seller.routes.js";
@@ -62,6 +63,7 @@ apiRouter.use("/integrations", integrationRouter);
 apiRouter.use("/internal", internalRouter); // public storefront catalogue
 apiRouter.use("/cron", cronRouter);
 apiRouter.use("/checkout", checkoutRouter);
+apiRouter.use("/customer-groups", customerGroupRouter);
 apiRouter.use("/customers", customerRouter);
 apiRouter.use("/finance", financeRouter);
 apiRouter.use("/reviews", reviewRouter);

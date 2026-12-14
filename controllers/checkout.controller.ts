@@ -3,8 +3,12 @@ import { connection } from "../config/db.js";
 import { expireUnconfirmedSellerFulfillments } from "../utils/seller-fulfillment.js";
 import { isInsideReturnWindow } from "../utils/return-window.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
-import { consumeRateLimit } from "../utils/rate-limit.js";
+import { consumeRateLimit, getClientIp } from "../utils/rate-limit.js";
 import { createMonetbilLink } from "../utils/monetbil.js";
+import {
+  isDocumentDownload,
+  sendInvoiceDocument,
+} from "../utils/invoice-document.js";
 import {
   previewCartDiscounts,
   recordPromotionUsage,
@@ -13,6 +17,7 @@ import {
   type CustomerContext,
 } from "../utils/promotions.service.js";
 import Order from "../models/Order.js";
+import Shipping from "../models/Shipping.js";
 import { PaymentMethod } from "../models/PaymentMethod.js";
 import Invoice from "../models/Invoice.js";
 import { releaseOrderReservations, restockOrderItem } from "../utils/inventory.js";
@@ -576,6 +581,100 @@ export async function downloadMyInvoice(
       discount: invoice.discount,
       total: invoice.total,
       paymentMethod: invoice.paymentMethod,
+    },
+  });
+}
+
+/**
+ * GET /api/checkout/invoices/:invoiceNumber/document — printable HTML invoice.
+ * Customers may only download invoices that belong to their own order.
+ */
+export async function downloadMyInvoiceDocument(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const invoiceNumber = String(req.params.invoiceNumber ?? "");
+
+  await connection();
+  const invoice: any = await Invoice.findOne({ invoiceNumber }).lean();
+  if (!invoice) throw new AppError("Invoice not found.", 404);
+
+  const order = await ownsOrder(String(invoice.orderNumber), actorFrom(req));
+  if (!order) throw new AppError("Invoice not found.", 404);
+
+  sendInvoiceDocument(res, invoice, { download: isDocumentDownload(req) });
+}
+
+/* ------------------------------ order tracking --------------------------- */
+
+function normalizeContactPhone(value: unknown): string {
+  let digits = String(value ?? "").replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.length === 9) digits = `237${digits}`;
+  return digits;
+}
+
+/**
+ * POST /api/checkout/track — public guest/customer order tracking.
+ * The caller must know the order email or phone; the response intentionally
+ * omits addresses, totals and every other piece of PII.
+ */
+export async function trackOrder(req: Request, res: Response): Promise<void> {
+  const ip = getClientIp(req as any);
+  const limit = consumeRateLimit(`track-order:${ip}`, 15, 10 * 60 * 1000);
+  if (!limit.ok) {
+    throw new AppError("Too many tracking requests. Please try again later.", 429);
+  }
+
+  const orderNumber = String(req.body?.orderNumber ?? "").trim().slice(0, 80);
+  const contact = String(req.body?.contact ?? "").trim().slice(0, 200);
+  if (!orderNumber || !contact) {
+    throw new ValidationError({
+      orderNumber: orderNumber ? undefined : ["orderNumber is required"],
+      contact: contact ? undefined : ["contact is required"],
+    });
+  }
+
+  await connection();
+  const order: any = await Order.findOne({ orderNumber }).lean();
+  if (!order) throw new AppError("Order not found", 404);
+
+  const contactEmail = contact.toLowerCase();
+  const contactPhone = normalizeContactPhone(contact);
+  const emailMatches =
+    Boolean(order.email) && String(order.email).trim().toLowerCase() === contactEmail;
+  const phones = [order.customerPhone, order.paymentPhone]
+    .map(normalizeContactPhone)
+    .filter((phone) => phone.length >= 7);
+  const phoneMatches =
+    contactPhone.length >= 7 && phones.includes(contactPhone);
+
+  if (!emailMatches && !phoneMatches) throw new AppError("Order not found", 404);
+
+  const shipping: any = await Shipping.findOne({ orderId: order._id })
+    .sort({ createdAt: -1 })
+    .lean();
+
+  res.json({
+    data: {
+      orderNumber: String(order.orderNumber),
+      orderStatus: String(order.orderStatus ?? ""),
+      paymentStatus: String(order.paymentStatus ?? ""),
+      shippingStatus: String(order.shippingStatus ?? "pending"),
+      trackingNumber: shipping?.trackingNumber
+        ? String(shipping.trackingNumber)
+        : null,
+      carrier: shipping?.carrier
+        ? String(shipping.carrier)
+        : order.shippingAddress?.carrier
+          ? String(order.shippingAddress.carrier)
+          : null,
+      statusHistory: (order.statusHistory ?? []).map((event: any) => ({
+        status: String(event.status ?? ""),
+        ...(event.at ? { at: new Date(event.at).toISOString() } : {}),
+        ...(event.note ? { note: String(event.note) } : {}),
+      })),
+      createdAt: order.createdAt ? new Date(order.createdAt).toISOString() : null,
     },
   });
 }

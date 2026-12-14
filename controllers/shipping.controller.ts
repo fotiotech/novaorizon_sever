@@ -13,9 +13,11 @@ function param(req: Request, key: string): string {
 }
 
 const statusTransitions: Record<string, string[]> = {
-  pending: ["cancelled", "assigned"],
-  assigned: ["in_transit"],
-  in_transit: ["delivered"],
+  // New shipments are created with the schema default "processing".
+  processing: ["assigned", "in_transit", "cancelled", "returned"],
+  pending: ["assigned", "in_transit", "cancelled"],
+  assigned: ["in_transit", "cancelled"],
+  in_transit: ["delivered", "returned"],
   delivered: ["completed", "returned"],
   returned: [],
   completed: [],
@@ -98,6 +100,13 @@ export async function updateShipping(
   }
 
   const updateData: Record<string, any> = { ...data };
+  // Stamp the shipment timestamps that the order sync mirrors.
+  if (data.status === "in_transit" && !shipping.shippedAt) {
+    updateData.shippedAt = new Date();
+  }
+  if (data.status === "delivered" && !shipping.deliveredAt) {
+    updateData.deliveredAt = new Date();
+  }
   if (data.status === "returned") {
     updateData.returnReason = data.returnReason;
   } else if (shipping.status !== "returned" && data.status !== "returned") {
@@ -115,6 +124,7 @@ export async function updateShipping(
   if (data.status && data.status !== shipping.status) {
     // Shipping has its own vocabulary; map it onto the order lifecycle.
     const shippingStatusMap: Record<string, "pending" | "shipped" | "delivered"> = {
+      processing: "pending",
       pending: "pending",
       assigned: "pending",
       in_transit: "shipped",

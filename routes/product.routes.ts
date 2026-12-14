@@ -37,6 +37,10 @@ productRouter.patch("/:id/review", asyncHandler(reviewSellerCreatedProduct));
 productRouter.get("/edit-requests", asyncHandler(listSellerProductEditRequests));
 productRouter.patch("/edit-requests/:requestId/review", asyncHandler(reviewSellerProductEditRequest));
 
+// Static sub-resources must be registered before `/:id`, otherwise the dynamic
+// param route shadows them (e.g. `DELETE /images` matching `DELETE /:id`).
+productRouter.delete("/images", asyncHandler(deleteProductImages));
+
 // Standard CRUD
 productRouter.get("/", asyncHandler(findProducts));
 productRouter.post("/", asyncHandler(createProduct));
@@ -50,4 +54,3 @@ productRouter.patch("/:id/category", asyncHandler(updateProductCategory));
 productRouter.patch("/:id/status", asyncHandler(updateProductStatus));
 productRouter.patch("/:id/quantity", asyncHandler(updateProductQuantity));
 productRouter.patch("/:id/stock", asyncHandler(updateProductStockLevel));
-productRouter.delete("/images", asyncHandler(deleteProductImages));

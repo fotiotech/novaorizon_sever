@@ -5,11 +5,15 @@ export type TransactionStatus = "completed" | "pending" | "failed" | "refunded";
 
 export interface ITransaction {
   orderId?: Types.ObjectId | null;
+  /** Denormalised order number so finance rows stay readable after joins. */
+  orderNumber?: string | null;
   userId?: Types.ObjectId | null;
   amount: number;
   type: TransactionType;
   description: string;
   paymentMethod: string;
+  /** Gateway/provider reference for the successful payment. */
+  reference?: string | null;
   status: TransactionStatus;
   date: Date;
   createdAt: Date;
@@ -27,6 +31,7 @@ const TransactionSchema = new Schema<ITransaction, TransactionModel>(
       default: null,
       index: true,
     },
+    orderNumber: { type: String, default: null, index: true },
     userId: {
       type: Schema.Types.ObjectId,
       ref: "User",
@@ -42,6 +47,7 @@ const TransactionSchema = new Schema<ITransaction, TransactionModel>(
     },
     description: { type: String, default: "" },
     paymentMethod: { type: String, default: "" },
+    reference: { type: String, default: null, maxlength: 200 },
     status: {
       type: String,
       enum: ["completed", "pending", "failed", "refunded"],

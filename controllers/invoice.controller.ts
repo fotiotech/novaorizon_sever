@@ -5,6 +5,10 @@ import "../models/Address.js";
 import "../models/PaymentMethod.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
+import {
+  isDocumentDownload,
+  sendInvoiceDocument,
+} from "../utils/invoice-document.js";
 
 function param(req: Request, key: string): string {
   const raw = req.params[key];
@@ -181,4 +185,16 @@ export async function downloadInvoice(
       paymentMethod: invoice.paymentMethod,
     },
   });
+}
+
+/** GET /api/invoices/:invoiceNumber/document — printable HTML invoice (admin). */
+export async function getInvoiceDocument(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  await connection();
+  const invoiceNumber = param(req, "invoiceNumber");
+  const invoice: any = await Invoice.findOne({ invoiceNumber }).lean();
+  if (!invoice) throw new AppError("Invoice not found", 404);
+  sendInvoiceDocument(res, invoice, { download: isDocumentDownload(req) });
 }

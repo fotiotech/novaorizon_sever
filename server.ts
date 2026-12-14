@@ -7,6 +7,7 @@ const { default: app } = await import("./app.js");
 const { env } = await import("./config/env.js");
 const { expireUnconfirmedSellerFulfillments } = await import("./utils/seller-fulfillment.js");
 const { runScheduledSellerPayoutBatches } = await import("./utils/seller-payout-batches.js");
+const { expireStaleReservations } = await import("./utils/reservation-expiry.js");
 
 /**
  * Production entrypoint.
@@ -53,12 +54,36 @@ void runSellerPayoutBatchSchedule();
 const sellerPayoutBatchTimer = setInterval(() => void runSellerPayoutBatchSchedule(), 5 * 60 * 1000);
 sellerPayoutBatchTimer.unref();
 
+// Release stock reservations for unpaid online orders (default window: 120 min).
+let expiringReservations = false;
+const expireReservations = async () => {
+  if (expiringReservations) return;
+  expiringReservations = true;
+  try {
+    const cancelled = await expireStaleReservations();
+    if (cancelled > 0) {
+      console.log(`[reservation-expiry] cancelled ${cancelled} stale unpaid order(s)`);
+    }
+  } catch (error) {
+    console.error("[reservation-expiry] schedule failed:", error);
+  } finally {
+    expiringReservations = false;
+  }
+};
+void expireReservations();
+const reservationExpiryTimer = setInterval(
+  () => void expireReservations(),
+  10 * 60 * 1000,
+);
+reservationExpiryTimer.unref();
+
 // Graceful shutdown so deploys/restarts don't drop in-flight requests.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.on(signal, () => {
     console.log(`[${env.nodeEnv}] ${signal} received, closing server`);
     clearInterval(sellerExpiryTimer);
     clearInterval(sellerPayoutBatchTimer);
+    clearInterval(reservationExpiryTimer);
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 10_000).unref();
   });

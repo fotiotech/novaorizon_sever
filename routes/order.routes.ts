@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   completePOSOrder,
+  createOrderShipment,
   createOrUpdateOrder,
   deleteOrder,
   findOrders,
@@ -21,6 +22,7 @@ orderRouter.post("/tracking", asyncHandler(generateTrackingNumber));
 orderRouter.post("/upsert/:paymentRef", asyncHandler(createOrUpdateOrder));
 
 orderRouter.patch("/:orderNumber/status", asyncHandler(updateOrderStatus));
+orderRouter.post("/:orderNumber/shipment", asyncHandler(createOrderShipment));
 orderRouter.post("/:orderNumber/return", asyncHandler(requestReturn));
 orderRouter.post(
   "/:orderNumber/return/resolve",

@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import Order from "../models/Order.js";
 import Shipping from "../models/Shipping.js";
+import Carrier from "../models/Carrier.js";
 import Transaction from "../models/Transaction.js";
 import Cart from "../models/Cart.js";
 import Product from "../models/Product.js";
@@ -17,7 +18,10 @@ import {
   STATUS_TIMESTAMP_FIELD,
   type OrderLifecycleStatus,
 } from "../utils/order-lifecycle.js";
-import { confirmOrderAfterPayment } from "../utils/order-service.js";
+import {
+  confirmOrderAfterPayment,
+  recordOrderIncome,
+} from "../utils/order-service.js";
 import {
   notifyAdmins,
   notifyAdminsAboutPaymentSuccess,
@@ -40,6 +44,144 @@ function getProductQuantity(product: any): number {
 }
 
 /* ------------------------------- helpers -------------------------------- */
+
+function cleanText(value: unknown, max = 200): string {
+  return String(value ?? "")
+    .trim()
+    .slice(0, max);
+}
+
+const SHIPPING_METHODS = new Set(["standard", "express", "overnight"]);
+const TRACKING_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+function randomTrackingChars(length: number): string {
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += TRACKING_CHARS.charAt(Math.floor(Math.random() * TRACKING_CHARS.length));
+  }
+  return out;
+}
+
+async function generateUniqueTrackingNumber(): Promise<string> {
+  const date = new Date().toISOString().slice(2, 10).replace(/-/g, "");
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = `NVX${date}${randomTrackingChars(6)}`;
+    if (!(await Shipping.exists({ trackingNumber: candidate }))) return candidate;
+  }
+  return `NVX${date}${Date.now().toString(36).toUpperCase()}${randomTrackingChars(4)}`;
+}
+
+/**
+ * Creates or updates the single `Shipping` document for an order and marks the
+ * order as shipped. Idempotent by `orderId`.
+ */
+async function upsertOrderShipment(
+  order: any,
+  input: Record<string, any>,
+): Promise<any> {
+  const existing: any = await Shipping.findOne({ orderId: order._id }).lean();
+  const now = new Date();
+
+  let carrier =
+    cleanText(input.carrier, 120) ||
+    cleanText(existing?.carrier, 120) ||
+    cleanText(order.shippingAddress?.carrier, 120) ||
+    "Novaorizon";
+  let carrierId = order.carrierId ?? existing?.carrierId ?? null;
+  if (
+    input.carrierId !== undefined &&
+    input.carrierId !== null &&
+    cleanText(input.carrierId, 40)
+  ) {
+    const rawCarrierId = cleanText(input.carrierId, 40);
+    if (!mongoose.Types.ObjectId.isValid(rawCarrierId)) {
+      throw new ValidationError({ carrierId: ["Invalid carrier id"] });
+    }
+    const carrierDoc: any = await Carrier.findById(rawCarrierId)
+      .select("name")
+      .lean();
+    if (!carrierDoc) throw new ValidationError({ carrierId: ["Carrier not found"] });
+    carrier = cleanText(carrierDoc.name, 120) || carrier;
+    carrierId = carrierDoc._id;
+  }
+
+  let shippingMethod = String(existing?.shippingMethod ?? "standard");
+  if (input.shippingMethod !== undefined) {
+    const method = cleanText(input.shippingMethod, 30);
+    if (!SHIPPING_METHODS.has(method)) {
+      throw new ValidationError({
+        shippingMethod: ["Shipping method must be standard, express or overnight"],
+      });
+    }
+    shippingMethod = method;
+  }
+
+  let trackingNumber =
+    cleanText(input.trackingNumber, 120) || cleanText(existing?.trackingNumber, 120);
+  if (trackingNumber) {
+    const conflict = await Shipping.exists({
+      trackingNumber,
+      ...(existing ? { _id: { $ne: existing._id } } : {}),
+    });
+    if (conflict) {
+      throw new AppError(
+        "This tracking number is already assigned to another shipment.",
+        409,
+      );
+    }
+  } else {
+    trackingNumber = await generateUniqueTrackingNumber();
+  }
+
+  const shippingAddress = {
+    street:
+      cleanText(order.shippingAddress?.street, 300) ||
+      cleanText(order.billingAddress?.street, 300) ||
+      "N/A",
+    city:
+      cleanText(order.shippingAddress?.city, 120) ||
+      cleanText(order.billingAddress?.city, 120) ||
+      "N/A",
+    region:
+      cleanText(order.shippingAddress?.region, 120) ||
+      cleanText(order.billingAddress?.region, 120) ||
+      "N/A",
+    postalCode:
+      cleanText((order.shippingAddress as any)?.postalCode, 40) ||
+      cleanText((order.billingAddress as any)?.postalCode, 40) ||
+      "N/A",
+    country:
+      cleanText(order.shippingAddress?.country, 80) ||
+      cleanText(order.billingAddress?.country, 80) ||
+      "N/A",
+  };
+
+  const shipping = await Shipping.findOneAndUpdate(
+    { orderId: order._id },
+    {
+      $set: {
+        userId: order.userId ?? null,
+        address: shippingAddress,
+        trackingNumber,
+        carrier,
+        shippingMethod,
+        shippingCost: Math.max(0, Number(order.shippingCost) || 0),
+        shippedAt: existing?.shippedAt ?? now,
+      },
+    },
+    { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
+  );
+
+  const orderPatch: Record<string, any> = {
+    shippingStatus: "shipped",
+    shippingDate: existing?.shippedAt ?? now,
+    "shippingAddress.carrier": carrier,
+  };
+  if (carrierId) orderPatch.carrierId = carrierId;
+  await Order.updateOne({ _id: order._id }, { $set: orderPatch });
+
+  return shipping;
+}
 
 async function deductInventoryForOrder(order: any): Promise<void> {
   const claim = await Order.updateOne(
@@ -305,6 +447,9 @@ export async function updateOrderStatus(
     await createInvoiceForOrder(order).catch((err) =>
       console.error("[updateOrderStatus] invoice failed:", err),
     );
+    await recordOrderIncome(order).catch((err) =>
+      console.error("[updateOrderStatus] income ledger failed:", err),
+    );
 
     void notifyAdminsAboutPaymentSuccess({
       orderNumber: order.orderNumber,
@@ -366,16 +511,26 @@ export async function updateOrderStatus(
 
   if (paymentStatus === "refunded" && existing.paymentStatus !== "refunded") {
     try {
-      await new Transaction({
-        orderId: order._id,
-        userId: order.userId,
-        amount: order.total,
-        type: "refund",
-        description: `Refund for order #${order.orderNumber}`,
-        status: "completed",
-        paymentMethod: order.paymentMethod,
-        date: new Date(),
-      }).save();
+      // One refund row per order; retries/concurrent transitions cannot
+      // duplicate the ledger entry.
+      await Transaction.findOneAndUpdate(
+        { type: "refund", orderId: order._id },
+        {
+          $setOnInsert: {
+            orderId: order._id,
+            orderNumber: order.orderNumber,
+            userId: order.userId,
+            amount: Number(order.refundAmount) || Number(order.total) || 0,
+            type: "refund",
+            description: `Refund for order #${order.orderNumber}`,
+            status: "completed",
+            paymentMethod: order.paymentMethod,
+            reference: order.paymentReference ?? order.transaction_id ?? null,
+            date: new Date(),
+          },
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: true },
+      );
     } catch (err) {
       console.error("[updateOrderStatus] refund transaction failed:", err);
     }
@@ -489,6 +644,10 @@ export async function completePOSOrder(
       console.error("[completePOSOrder] stock deduction failed:", err),
     );
   }
+
+  await recordOrderIncome(order).catch((err) =>
+    console.error("[completePOSOrder] income ledger failed:", err),
+  );
 
   await Cart.deleteOne({ _id: cart._id });
   res.status(201).json({ success: true, data: order.toObject() });
@@ -830,18 +989,40 @@ export async function generateTrackingNumber(
   res: Response,
 ): Promise<void> {
   await connection();
-  let tracking = String(req.body?.trackingNumber ?? "");
-  if (!tracking) throw new ValidationError({ trackingNumber: ["required"] });
-
-  const existing = await Shipping.findOne({ trackingNumber: tracking });
-  if (existing) {
-    res.json({ data: { trackingNumber: tracking } });
-    return;
+  let tracking = cleanText(req.body?.trackingNumber, 120);
+  if (!tracking) {
+    tracking = await generateUniqueTrackingNumber();
+  } else if (!(await Shipping.exists({ trackingNumber: tracking }))) {
+    // Preserve the legacy behaviour: the caller may pass a prefix that gets a
+    // random suffix appended.
+    tracking = `${tracking}${randomTrackingChars(10)}`;
   }
 
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-  for (let i = 0; i < 10; i++) {
-    tracking += chars.charAt(Math.floor(Math.random() * chars.length));
+  const orderNumber = cleanText(req.body?.orderNumber, 80);
+  if (orderNumber) {
+    const order: any = await Order.findOne({ orderNumber });
+    if (!order) throw new AppError(`Order ${orderNumber} not found`, 404);
+    const shipping = await upsertOrderShipment(order, { trackingNumber: tracking });
+    tracking = String(shipping.trackingNumber ?? tracking);
   }
-  res.json({ data: { trackingNumber: tracking } });
+
+  res.json({ success: true, data: { trackingNumber: tracking } });
+}
+
+/* --------------------------- createOrderShipment ------------------------ */
+
+/** POST /api/orders/:orderNumber/shipment — create/update the order shipment. */
+export async function createOrderShipment(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  await connection();
+  const orderNumber = param(req, "orderNumber");
+  if (!orderNumber) throw new ValidationError({ orderNumber: ["required"] });
+
+  const order: any = await Order.findOne({ orderNumber });
+  if (!order) throw new AppError(`Order ${orderNumber} not found`, 404);
+
+  const shipping = await upsertOrderShipment(order, req.body ?? {});
+  res.status(201).json({ success: true, data: shipping.toObject() });
 }

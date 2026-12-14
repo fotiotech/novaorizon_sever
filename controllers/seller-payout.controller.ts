@@ -121,6 +121,112 @@ export async function getAdminSellerPayoutBatches(req: Request, res: Response): 
   res.json({ data: { batches, payoutSchedule: batchScheduleDescription(), monetbilEnabled: isMonetbilDisbursementConfigured() } });
 }
 
+const PAYOUT_BATCH_STATUSES = new Set([
+  "queued",
+  "initiating",
+  "processing",
+  "paid",
+  "failed",
+  "unknown",
+  "cancelled",
+]);
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function destinationLabel(batch: any): string | null {
+  const destination = batch?.destination;
+  if (!destination) return null;
+  const name = String(destination.beneficiaryName ?? "").trim();
+  const phone = String(destination.phone ?? "").trim();
+  const operator = String(destination.operator ?? "").trim();
+  const parts = [name, phone].filter(Boolean);
+  if (parts.length === 0 && !operator) return null;
+  return `${parts.join(" · ")}${operator ? ` (${operator})` : ""}`;
+}
+
+/**
+ * Platform-wide payout batches: unlike the per-store endpoint this lists every
+ * seller's batches so Finance/Payouts can reconcile them from one screen.
+ */
+export async function getAdminPlatformPayoutBatches(req: Request, res: Response): Promise<void> {
+  await connection();
+
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+  const skip = (page - 1) * limit;
+  const status = String(req.query.status ?? "").trim();
+  const search = String(req.query.search ?? "").trim();
+
+  const query: Record<string, any> = {};
+  if (status) {
+    if (!PAYOUT_BATCH_STATUSES.has(status)) {
+      throw new ValidationError({ status: ["Unknown payout batch status"] });
+    }
+    query.status = status;
+  }
+
+  if (search) {
+    const re = new RegExp(escapeRegex(search), "i");
+    const stores = await Store.find({ businessName: re })
+      .select("_id")
+      .lean();
+    query.$or = [
+      { processingNumber: re },
+      ...(stores.length ? [{ sellerId: { $in: stores.map((store: any) => store._id) } }] : []),
+    ];
+  }
+
+  const [batches, total] = await Promise.all([
+    SellerPayoutBatch.find(query)
+      .sort({ scheduledAt: -1, createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    SellerPayoutBatch.countDocuments(query),
+  ]);
+
+  const sellerIds = [
+    ...new Set(batches.map((batch: any) => String(batch.sellerId))),
+  ];
+  const stores = sellerIds.length
+    ? await Store.find({ _id: { $in: sellerIds } })
+        .select("businessName")
+        .lean()
+    : [];
+  const storeNames = new Map<string, string>(
+    stores.map((store: any) => [String(store._id), String(store.businessName ?? "")]),
+  );
+
+  res.json({
+    data: {
+      batches: batches.map((batch: any) => ({
+        _id: String(batch._id),
+        sellerId: String(batch.sellerId),
+        storeName: storeNames.get(String(batch.sellerId)) ?? null,
+        amount: Number(batch.amount) || 0,
+        currency: String(batch.currency ?? "XAF"),
+        status: String(batch.status ?? "queued"),
+        periodKey: String(batch.periodKey ?? ""),
+        periodStart: batch.periodStart ?? null,
+        // Batches cover one weekly period starting at `periodStart`.
+        periodEnd: batch.periodStart
+          ? new Date(new Date(batch.periodStart).getTime() + 7 * 24 * 60 * 60 * 1000)
+          : null,
+        scheduledAt: batch.scheduledAt ?? null,
+        processingNumber: String(batch.processingNumber ?? ""),
+        destinationLabel: destinationLabel(batch),
+        orderCount: Array.isArray(batch.allocations) ? batch.allocations.length : 0,
+        createdAt: batch.createdAt ?? null,
+      })),
+      total,
+      page,
+      pages: Math.ceil(total / limit) || 0,
+    },
+  });
+}
+
 export async function initiateSellerPayout(req: Request, res: Response): Promise<void> {
   await connection();
   if (!isMonetbilDisbursementConfigured()) {

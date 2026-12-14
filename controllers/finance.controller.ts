@@ -29,6 +29,7 @@ function transactionQuery(
   if (filters.status && filters.status !== "all") query.status = filters.status;
   if (filters.search) {
     query.$or = [
+      { orderNumber: { $regex: filters.search, $options: "i" } },
       { orderId: { $regex: filters.search, $options: "i" } },
       { "userId.name": { $regex: filters.search, $options: "i" } },
     ];
@@ -121,16 +122,28 @@ export async function updateTransactionStatus(
   if (!transaction) throw new AppError("Transaction not found", 404);
 
   if (status === "refunded") {
-    await Order.findOneAndUpdate(
-      { orderNumber: String(transaction.orderId) } as any,
-      {
-        $set: {
-          paymentStatus: "refunded",
-          "sellerFulfillments.$[store].payment.status": "refunded",
+    // The transaction stores the order id; the previous lookup compared the
+    // ObjectId string against `orderNumber` and therefore never matched.
+    const orderQuery: Record<string, any> | null = transaction.orderId
+      ? { _id: transaction.orderId }
+      : transaction.orderNumber
+        ? { orderNumber: transaction.orderNumber }
+        : null;
+    if (orderQuery) {
+      const now = new Date();
+      await Order.findOneAndUpdate(
+        orderQuery,
+        {
+          $set: {
+            paymentStatus: "refunded",
+            refundStatus: "completed",
+            refundedAt: now,
+            "sellerFulfillments.$[store].payment.status": "refunded",
+          },
         },
-      },
-      { arrayFilters: [{ "store.payment.method": { $ne: "CashOnDelivery" } }] },
-    );
+        { arrayFilters: [{ "store.payment.method": { $ne: "CashOnDelivery" } }] },
+      );
+    }
   }
 
   res.json({ data: transaction.toObject() });

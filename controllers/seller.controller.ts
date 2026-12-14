@@ -30,6 +30,7 @@ import {
   refreshSellerOrderTotals,
 } from "../utils/seller-fulfillment.js";
 import { isMonetbilDisbursementConfigured } from "../utils/monetbil.js";
+import { recordOrderIncome } from "../utils/order-service.js";
 import { sellerPayoutEligibleAt } from "../utils/return-window.js";
 
 function param(req: Request, key: string): string {
@@ -1948,6 +1949,7 @@ export async function updateMySellerOrder(req: Request, res: Response): Promise<
   });
   if (!order) throw new AppError("Order not found.", 404);
   if (order.orderStatus === "cancelled") throw new AppError("This order has been cancelled.", 409);
+  const paymentWasPaid = String(order.paymentStatus) === "paid";
   const group: any = order.sellerFulfillments.find(
     (entry: any) => String(entry.sellerId) === req.seller!.id,
   );
@@ -2186,6 +2188,12 @@ export async function updateMySellerOrder(req: Request, res: Response): Promise<
     });
   }
   await order.save();
+  if (!paymentWasPaid && order.paymentStatus === "paid") {
+    // COD cash collection is a real revenue event; mirror it into the ledger.
+    await recordOrderIncome(order).catch((error) => {
+      console.error("[updateMySellerOrder] income ledger failed:", error);
+    });
+  }
   res.json({
     data: {
       orderNumber: order.orderNumber,

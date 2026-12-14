@@ -95,6 +95,10 @@ export interface CheckoutOrderSummary {
     shippedAt?: string;
     deliveredAt?: string;
   } | null;
+  /** Flat tracking fields for clients that do not read the nested `shipment`. */
+  trackingNumber?: string | null;
+  carrier?: string | null;
+  shipmentStatus?: string | null;
   products: Array<{
     productId: string;
     name: string;
@@ -959,6 +963,11 @@ export async function getCheckoutOrder(
     .lean();
   return {
     ...toCheckoutSummary(order),
+    trackingNumber: shipping?.trackingNumber
+      ? String(shipping.trackingNumber)
+      : null,
+    carrier: shipping?.carrier ? String(shipping.carrier) : null,
+    shipmentStatus: shipping?.status ? String(shipping.status) : null,
     shipment: shipping
       ? {
           carrier: String(shipping.carrier ?? ""),

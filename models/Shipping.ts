@@ -27,7 +27,8 @@ export interface IShippingAddress {
 
 export interface IShipping {
   orderId: Types.ObjectId;
-  userId: Types.ObjectId;
+  /** Null for guest orders (the order only carries `email`/`guestId`). */
+  userId?: Types.ObjectId | null;
   address: IShippingAddress;
   trackingNumber?: string | null;
   carrier: string;
@@ -55,7 +56,7 @@ const ShippingSchema = new Schema<IShipping, ShippingModel>(
     userId: {
       type: Schema.Types.ObjectId,
       ref: "User",
-      required: true,
+      default: null,
       index: true,
     },
     address: {
