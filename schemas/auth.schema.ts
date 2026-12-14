@@ -31,8 +31,21 @@ export const SignupSchema = z.object({
   password: strongPassword,
 });
 
+const sellerPhoneField = z
+  .union([
+    z.object({
+      countryCode: z.string().trim().max(10).optional(),
+      number: z.string().trim().min(6).max(30),
+    }),
+    z.string().trim().min(6).max(30),
+  ])
+  .optional();
+
 export const SellerSignupSchema = SignupSchema.extend({
   businessName: z.string().trim().min(2).max(120),
+  // Collected during signup so the seller account is complete before the
+  // store/payment onboarding steps (Account is no longer an onboarding step).
+  phone: sellerPhoneField,
 });
 
 export const SigninSchema = z.object({

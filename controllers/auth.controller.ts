@@ -133,12 +133,16 @@ export async function signup(req: Request, res: Response): Promise<void> {
   let email: string;
   let password: string;
   let businessName: string | undefined;
+  let phoneInput:
+    | { countryCode?: string; number: string }
+    | string
+    | undefined;
   if (isSellerSignup) {
     const parsed = SellerSignupSchema.safeParse(req.body);
     if (!parsed.success) {
       throw new ValidationError(parsed.error.flatten().fieldErrors as any);
     }
-    ({ name, email, password, businessName } = parsed.data);
+    ({ name, email, password, businessName, phone: phoneInput } = parsed.data);
   } else {
     const parsed = SignupSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -174,10 +178,35 @@ export async function signup(req: Request, res: Response): Promise<void> {
   const verificationToken = crypto.randomBytes(32).toString("hex");
   const tokenExpiry = new Date(Date.now() + 24 * 3_600_000);
 
+  // Seller signup collects the account phone up front; onboarding then only
+  // needs store details and payout details.
+  let phone:
+    | { countryCode: string; number: string; e164: string }
+    | undefined;
+  if (isSellerSignup && phoneInput) {
+    const countryCodeRaw =
+      typeof phoneInput === "string" ? "+237" : phoneInput.countryCode ?? "+237";
+    const numberRaw =
+      typeof phoneInput === "string" ? phoneInput : phoneInput.number;
+    const countryDigits = countryCodeRaw.replace(/\D/g, "") || "237";
+    let digits = String(numberRaw ?? "").replace(/\D/g, "");
+    if (digits.startsWith(countryDigits)) {
+      digits = digits.slice(countryDigits.length);
+    }
+    if (digits.length >= 6 && digits.length <= 15) {
+      phone = {
+        countryCode: `+${countryDigits}`,
+        number: digits,
+        e164: `+${countryDigits}${digits}`,
+      };
+    }
+  }
+
   const user = await new User({
     name,
     email,
     password,
+    ...(phone ? { phone } : {}),
     isVerified: false,
     emailVerified: null,
     status: "active",

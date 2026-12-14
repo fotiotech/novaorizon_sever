@@ -67,9 +67,10 @@ async function ownedStore(userId: string): Promise<any> {
 }
 
 function stepsFor(user: any, store: any) {
-  const phone = userPhone(user);
+  // Account details are collected during signup (name, email, phone), so
+  // onboarding for a signed-in account consists of Store -> Payment only.
   const accountComplete = Boolean(
-    clean(user?.name, 160) && phone.number.replace(/\D/g, "").length >= 6,
+    clean(user?.name, 160) && validEmail(clean(user?.email, 200)),
   );
   const pickup = store?.pickupAddress ?? {};
   const storeComplete = Boolean(
@@ -92,7 +93,9 @@ function stepsFor(user: any, store: any) {
       clean(payout.phone, 20) &&
       PAYOUT_OPERATORS.includes(String(payout.operator ?? "")),
   );
-  const currentStep = !accountComplete ? 1 : !storeComplete ? 2 : !paymentComplete ? 3 : 4;
+  // Step numbers stay API-compatible (2 = store, 3 = payment, 4 = complete);
+  // the UI renders them as store step 1 and payment step 2.
+  const currentStep = !storeComplete ? 2 : !paymentComplete ? 3 : 4;
   return { accountComplete, storeComplete, paymentComplete, currentStep };
 }
 
@@ -361,10 +364,10 @@ export async function submitSellerOnboarding(
 
   const { user, store } = await loadOnboarding(req.user.id);
   const steps = stepsFor(user, store);
-  if (!steps.accountComplete || !steps.storeComplete || !steps.paymentComplete) {
+  if (!steps.storeComplete || !steps.paymentComplete) {
     throw new ValidationError({
       onboarding: [
-        "Complete the account, store and payment steps before submitting.",
+        "Complete the store and payment steps before submitting.",
       ],
     });
   }
