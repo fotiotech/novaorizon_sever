@@ -96,7 +96,12 @@ function normalizeBarcode(type: unknown, value: unknown): {
   };
 }
 
-async function findProductByBarcode(normalized: string, raw: string, includeHidden = false) {
+async function findProductByBarcode(
+  normalized: string,
+  raw: string,
+  includeHidden = false,
+  ownerStoreId?: string,
+) {
   const aliases = [raw, normalized];
   if (normalized.length === 13 && normalized.startsWith("0")) {
     aliases.push(normalized.slice(1));
@@ -109,7 +114,22 @@ async function findProductByBarcode(normalized: string, raw: string, includeHidd
       { "variants.productCode.value": { $in: [...new Set(aliases)] } },
     ],
   };
-  if (!includeHidden) filter.status = "active";
+  if (!includeHidden) {
+    if (ownerStoreId && mongoose.Types.ObjectId.isValid(ownerStoreId)) {
+      // Owners can find their own pending products to add/manage an offer
+      // before admin approval; everyone else only sees active products.
+      filter.$and = [
+        {
+          $or: [
+            { status: "active" },
+            { createdBySellerId: new mongoose.Types.ObjectId(ownerStoreId) },
+          ],
+        },
+      ];
+    } else {
+      filter.status = "active";
+    }
+  }
   const product: any = await Product.findOne(filter)
     .select("+createdBySellerId")
     .populate("brand", "name logoUrl url_slug")
@@ -230,6 +250,7 @@ async function respondWithCatalogMatch(
   message: string,
 ): Promise<void> {
   const product: any = await Product.findById(matched._id)
+    .select("+createdBySellerId")
     .populate("brand", "name logoUrl url_slug")
     .populate("categoryId", "name slug")
     .lean();
@@ -243,7 +264,10 @@ async function respondWithCatalogMatch(
       product: product ?? matched,
       listing,
       alreadyListed: Boolean(listing),
-      canList: (product ?? matched).status === "active",
+      canList:
+        (product ?? matched).status === "active" ||
+        String((product ?? matched).createdBySellerId ?? "") ===
+          String(sellerId(req)),
     },
   });
 }
@@ -644,7 +668,7 @@ export async function searchSellerCatalog(req: Request, res: Response): Promise<
       listing,
       editRequest,
       alreadyListed: Boolean(listing),
-      canList: product.status === "active",
+      canList: product.status === "active" || String(product.createdBySellerId ?? "") === String(storeId),
       createdByCurrentStore: String(product.createdBySellerId ?? "") === String(storeId),
       canEditProduct:
         String(product.createdBySellerId ?? "") === String(storeId) &&
@@ -822,7 +846,7 @@ export async function getSellerCatalogProduct(req: Request, res: Response): Prom
     product,
     listing,
     alreadyListed: Boolean(listing),
-    canList: product.status === "active",
+    canList: product.status === "active" || String(product.createdBySellerId ?? "") === String(storeId),
     createdByCurrentStore: String(product.createdBySellerId ?? "") === String(storeId),
     canEditProduct: String(product.createdBySellerId ?? "") === String(storeId) && product.reviewStatus === "changes_requested",
     reviewStatus: product.reviewStatus ?? "approved",
@@ -838,12 +862,17 @@ export async function lookupCatalogBarcode(
   const digits = clean(param(req, "barcode"), 40).replace(/\D/g, "");
   const inferred = digits.length === 12 ? "UPC" : digits.length === 13 ? "EAN" : "EAN";
   const code = normalizeBarcode(req.query.type ?? inferred, digits);
-  const product: any = await findProductByBarcode(code.normalized, code.value);
+  const storeId = sellerId(req);
+  const product: any = await findProductByBarcode(
+    code.normalized,
+    code.value,
+    false,
+    String(storeId),
+  );
   if (!product) {
     res.json({ data: { found: false, normalizedBarcode: code.normalized } });
     return;
   }
-  const storeId = sellerId(req);
   const [listing, editRequest] = await Promise.all([
     SellerListing.findOne({ sellerId: storeId, productId: product._id }).lean(),
     ProductEditRequest.findOne({
@@ -859,7 +888,7 @@ export async function lookupCatalogBarcode(
       matchedVariantId: product.matchedVariant?.variantId ?? null,
       alreadyListed: Boolean(listing),
       listing,
-      canList: product.status === "active",
+      canList: product.status === "active" || String(product.createdBySellerId ?? "") === String(storeId),
       createdByCurrentStore: String(product.createdBySellerId ?? "") === String(storeId),
       canEditProduct:
         String(product.createdBySellerId ?? "") === String(storeId) &&
@@ -893,15 +922,20 @@ export async function createListing(
   if (!mongoose.Types.ObjectId.isValid(productId)) {
     throw new ValidationError({ productId: ["Select a valid catalog product."] });
   }
-  const product: any = await Product.findOne({ _id: productId, status: "active" })
-    .select("hasVariants variants brand categoryId")
+  const listingSellerId = sellerId(req);
+  // Owners may prepare their offer while their new product is still awaiting
+  // admin approval; the product stays hidden from customers until approved.
+  const product: any = await Product.findOne({
+    _id: productId,
+    $or: [{ status: "active" }, { createdBySellerId: listingSellerId }],
+  })
+    .select("hasVariants variants brand categoryId status +createdBySellerId")
     .lean();
   if (!product) throw new AppError("This catalog product is not available for listing.", 404);
 
   const brand = await Brand.findOne({ _id: product.brand, status: "active" }).select("_id").lean();
   if (!brand) throw new AppError("The product's brand is not currently approved.", 409);
 
-  const listingSellerId = sellerId(req);
   const existing: any = await SellerListing.findOne({ sellerId: listingSellerId, productId });
   const offerFields = await getOfferAttributes(String(product.categoryId));
   const listingAttributes = sanitizeOfferValues(req.body?.attributes, offerFields, false, product.hasVariants === true);
@@ -1093,6 +1127,10 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
   const categoryId = clean(req.body?.categoryId, 40);
   const brandId = clean(req.body?.brandId, 40);
   const hasVariants = req.body?.hasVariants === true;
+  // Product details and store offers are separate forms. New clients create
+  // the catalog product only (createOffer: false) and add the offer from the
+  // dedicated "Your offer" form; legacy callers can still create both at once.
+  const createOffer = req.body?.createOffer !== false;
   if (!name) throw new ValidationError({ name: ["Product name is required."] });
   if (!mongoose.Types.ObjectId.isValid(categoryId) || !(await Category.exists({ _id: categoryId }))) {
     throw new ValidationError({ categoryId: ["Select a valid category."] });
@@ -1123,9 +1161,13 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
     delete productAttributes[productCodeValueField.formCode];
   }
   const offerFields = categoryFields.filter((field) => field.isOffer === true);
-  const offerAttributes = sanitizeOfferValues(req.body?.offerAttributes, offerFields, false, hasVariants);
+  const offerAttributes = createOffer
+    ? sanitizeOfferValues(req.body?.offerAttributes, offerFields, false, hasVariants)
+    : {};
   const storeId = sellerId(req);
-  await validateStoreCarrierValues(storeId, offerFields, offerAttributes);
+  if (createOffer) {
+    await validateStoreCarrierValues(storeId, offerFields, offerAttributes);
+  }
 
   let productCode: { type: BarcodeType; value: string } | null = null;
   let normalizedBarcode: string | null = null;
@@ -1198,7 +1240,7 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
       });
 
       const offerInput: any = offerById.get(variantId);
-      if (!offerInput) continue;
+      if (!createOffer || !offerInput) continue;
       const price = Number(offerInput?.price);
       const quantity = Number(offerInput?.quantity);
       if (!Number.isFinite(price) || price <= 0 || !Number.isInteger(quantity) || quantity < 0) {
@@ -1220,13 +1262,13 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
       });
     }
     const unknownOfferVariant = [...offerById.keys()].find((variantId) => !seenIds.has(String(variantId)));
-    if (unknownOfferVariant) {
+    if (createOffer && unknownOfferVariant) {
       throw new ValidationError({ variants: ["An offer refers to a variant that is not part of this product."] });
     }
-    if (variantOffers.length === 0) {
+    if (createOffer && variantOffers.length === 0) {
       throw new ValidationError({ variants: ["Select at least one variant for your store offer."] });
     }
-  } else {
+  } else if (createOffer) {
     const price = Number(req.body?.price);
     const quantity = Number(req.body?.quantity);
     if (!Number.isFinite(price) || price <= 0) throw new ValidationError({ price: ["Price must be greater than zero."] });
@@ -1317,8 +1359,8 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
     Category.findById(categoryId).select("name").lean(),
   ]);
   if (!brand || !category) throw new AppError("The selected brand or category is no longer available.", 409);
-  const sellerSku = !hasVariants ? clean(req.body?.sellerSku, 100) || null : null;
-  if (sellerSku && await SellerListing.exists({ sellerId: sellerId(req), sellerSku })) {
+  const sellerSku = createOffer && !hasVariants ? clean(req.body?.sellerSku, 100) || null : null;
+  if (createOffer && sellerSku && await SellerListing.exists({ sellerId: sellerId(req), sellerSku })) {
     throw new ValidationError({ sellerSku: ["You already use this seller SKU on another listing."] });
   }
 
@@ -1397,6 +1439,19 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
       }
     }
     throw error;
+  }
+
+  if (!createOffer) {
+    res.status(201).json({
+      data: {
+        product,
+        listing: null,
+        alreadyListed: false,
+        canList: true,
+        reviewStatus: "pending_review",
+      },
+    });
+    return;
   }
 
   try {
