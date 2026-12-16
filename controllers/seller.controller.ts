@@ -147,7 +147,7 @@ function sellerId(req: Request): mongoose.Types.ObjectId {
 }
 
 function formKey(code: string): string {
-  return code.replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase());
+  return String(code ?? "").replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase());
 }
 
 async function getCategoryFields(categoryId: string): Promise<any[]> {
@@ -156,6 +156,10 @@ async function getCategoryFields(categoryId: string): Promise<any[]> {
   const walk = (groups: any[]) => {
     for (const group of groups ?? []) {
       for (const attribute of group.attributes ?? []) {
+        // Category property sets can contain malformed/legacy entries without
+        // a code; skip them instead of crashing product creation with a
+        // "reading 'replace'" error.
+        if (!attribute?.code) continue;
         out.push({ ...attribute, groupCode: group.code, formCode: formKey(attribute.code) });
       }
       walk(group.children ?? []);

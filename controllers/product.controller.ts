@@ -38,7 +38,7 @@ const RECREATE_SOURCE_FIELD = "_recreateSourceId";
 const HEX_24 = /^[a-f0-9]{24}$/i;
 
 const normalizeKey = (k: string) =>
-  k.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
+  String(k ?? "").replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
 
 /* ----------------------------- helpers ---------------------------------- */
 

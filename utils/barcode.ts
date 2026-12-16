@@ -9,6 +9,7 @@ function computeEANCheckDigit(code: string): string {
 }
 
 export function isValidBarcode(code: string, type?: string): boolean {
+  if (typeof code !== "string") return false;
   const cleaned = code.replace(/\D/g, "");
   if (!cleaned) return false;
 
