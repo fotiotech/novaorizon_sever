@@ -19,6 +19,7 @@ import {
   listMyBrandRequests,
   listMyListings,
   listMySellerOrders,
+  listSellerPickerProducts,
   lookupCatalogBarcode,
   reviewBrandRequest,
   searchSellerCatalog,
@@ -105,6 +106,7 @@ sellerRouter.post("/me/listings", requireActiveSeller, asyncHandler(createListin
 sellerRouter.patch("/me/listings/:listingId", requireActiveSeller, asyncHandler(updateMyListing));
 sellerRouter.get("/me/catalog/barcode/:barcode", requireActiveSeller, asyncHandler(lookupCatalogBarcode));
 sellerRouter.get("/me/catalog/search", requireActiveSeller, asyncHandler(searchSellerCatalog));
+sellerRouter.get("/me/catalog/picker", requireActiveSeller, asyncHandler(listSellerPickerProducts));
 sellerRouter.get("/me/catalog/products/:productId", requireActiveSeller, asyncHandler(getSellerCatalogProduct));
 sellerRouter.get("/me/catalog/products/:productId/edit-request", requireActiveSeller, asyncHandler(getSellerProductEditRequest));
 sellerRouter.post("/me/catalog/products/:productId/edit-request", requireActiveSeller, asyncHandler(submitSellerProductEditRequest));

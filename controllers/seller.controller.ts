@@ -20,6 +20,7 @@ import {
   ValidationError,
 } from "../middleware/error.middleware.js";
 import { isValidBarcode } from "../utils/barcode.js";
+import { normalizeRelatedProducts } from "../utils/related-products.js";
 import { getCategoryAttributeSets } from "../utils/category-inheritance.js";
 import { deductOrderItem, releaseOrderItem, restockOrderItem } from "../utils/inventory.js";
 import { signToken } from "../utils/jwt.js";
@@ -148,6 +149,13 @@ function sellerId(req: Request): mongoose.Types.ObjectId {
 
 function formKey(code: string): string {
   return String(code ?? "").replace(/_([a-z])/g, (_match, letter: string) => letter.toUpperCase());
+}
+
+/** Category attribute code variants (`relatedProducts`, `related_products`). */
+function isRelatedProductsField(field: any): boolean {
+  return [field?.formCode, field?.code].some(
+    (key) => String(key ?? "").replace(/[^a-z0-9]/gi, "").toLowerCase() === "relatedproducts",
+  );
 }
 
 async function getCategoryFields(categoryId: string): Promise<any[]> {
@@ -284,10 +292,13 @@ function sanitizeAttributeValues(input: unknown, fields: any[]): Record<string, 
   const reserved = new Set([
     "name", "categoryId", "brand", "productCode", "normalizedBarcode",
     "price", "listPrice", "quantity", "reserved", "variants", "variantId",
+    "relatedProducts",
   ]);
   for (const field of fields) {
     const key = String(field.formCode ?? formKey(field.code));
-    if (reserved.has(key)) continue;
+    // Related products are normalized separately as { product, relationshipType }
+    // instead of being stringified into category attribute values.
+    if (reserved.has(key) || isRelatedProductsField(field)) continue;
     const value = source[key] ?? source[field.code];
     if (value === undefined || value === null || value === "") continue;
     if (field.type === "number") {
@@ -303,7 +314,7 @@ function sanitizeAttributeValues(input: unknown, fields: any[]): Record<string, 
     }
   }
   const missing = fields
-    .filter((field) => field.isRequired && (values[formKey(field.code)] === undefined || values[formKey(field.code)] === ""))
+    .filter((field) => field.isRequired && !isRelatedProductsField(field) && (values[formKey(field.code)] === undefined || values[formKey(field.code)] === ""))
     .map((field) => field.name);
   if (missing.length) throw new ValidationError({ _form: [`Complete required product fields: ${missing.join(", ")}.`] });
   return values;
@@ -683,6 +694,66 @@ export async function searchSellerCatalog(req: Request, res: Response): Promise<
   }) });
 }
 
+/**
+ * Lightweight picker used by seller related-product pickers. Mirrors
+ * /api/products/picker but also includes products introduced by this store.
+ */
+export async function listSellerPickerProducts(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  await connection();
+  const storeId = sellerId(req);
+  const rawLimit = Number(req.query.limit);
+  const limit =
+    req.query.limit === undefined || req.query.limit === "" || !Number.isFinite(rawLimit)
+      ? 100
+      : Math.min(500, Math.max(1, Math.trunc(rawLimit)));
+  const rawSkip = Number(req.query.skip);
+  const skip =
+    req.query.skip === undefined || req.query.skip === "" || !Number.isFinite(rawSkip)
+      ? 0
+      : Math.max(0, Math.trunc(rawSkip));
+
+  const query: Record<string, any> = {
+    $or: [{ status: "active" }, { createdBySellerId: storeId }],
+  };
+  const search = String(req.query.search ?? "").trim();
+  if (search) {
+    const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    query.name = { $regex: escaped, $options: "i" };
+  }
+
+  const [rows, total] = await Promise.all([
+    Product.find(query)
+      .select("_id name price sku images")
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean(),
+    Product.countDocuments(query),
+  ]);
+
+  res.json({
+    data: {
+      data: rows.map((product: any) => {
+        const images = Array.isArray(product.images) ? product.images : [];
+        return {
+          _id: String(product._id),
+          name: product.name ?? "",
+          price: product.price ?? 0,
+          sku: product.sku ?? "",
+          images,
+          image: images[0] ?? "",
+        };
+      }),
+      total,
+      limit,
+      skip,
+    },
+  });
+}
+
 /** Load a shared product and this store's open catalog correction request. */
 export async function getSellerProductEditRequest(req: Request, res: Response): Promise<void> {
   await connection();
@@ -695,6 +766,7 @@ export async function getSellerProductEditRequest(req: Request, res: Response): 
     .select("+createdBySellerId")
     .populate("brand", "name logoUrl url_slug")
     .populate("categoryId", "name slug")
+    .populate("relatedProducts.product", "name")
     .lean();
   if (!product) throw new AppError("This catalog product is not available for edit requests.", 404);
   if (String(product.createdBySellerId ?? "") === String(storeId)) {
@@ -1144,12 +1216,19 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
   }
 
   const categoryFields = await getCategoryFields(categoryId);
+  const relatedProductsField = categoryFields.find(isRelatedProductsField);
+  const relatedProducts = normalizeRelatedProducts(
+    req.body?.relatedProducts ?? req.body?.productAttributes?.relatedProducts,
+  );
+  if (relatedProductsField?.isRequired === true && relatedProducts.length === 0) {
+    throw new ValidationError({ relatedProducts: ["Select at least one related product."] });
+  }
   const productCodeFields = categoryFields.filter((field) => String(field.groupCode).toLowerCase() === "productcode");
   const productCodeTypeField = productCodeFields.find((field) => field.formCode.toLowerCase() === "type");
   const productCodeValueField = productCodeFields.find((field) => field.formCode.toLowerCase() === "value");
-  const masterFields = categoryFields.filter((field) => field.isOffer !== true && String(field.groupCode).toLowerCase() !== "productcode" && (!hasVariants || (field.isVariant !== true && field.isVariantAttribute !== true)) && !["name", "categoryId", "brand", "productCode", "normalizedBarcode", "price", "quantity", "variants"].includes(field.formCode));
+  const masterFields = categoryFields.filter((field) => field.isOffer !== true && String(field.groupCode).toLowerCase() !== "productcode" && (!hasVariants || (field.isVariant !== true && field.isVariantAttribute !== true)) && !["name", "categoryId", "brand", "productCode", "normalizedBarcode", "price", "quantity", "variants", "relatedProducts"].includes(field.formCode) && !isRelatedProductsField(field));
   const variantFields = hasVariants
-    ? categoryFields.filter((field) => field.isOffer !== true && (field.isVariant === true || field.isVariantAttribute === true || String(field.groupCode).toLowerCase() === "productcode") && !["name", "categoryId", "brand", "productCode", "normalizedBarcode", "price", "quantity", "variants"].includes(field.formCode))
+    ? categoryFields.filter((field) => field.isOffer !== true && (field.isVariant === true || field.isVariantAttribute === true || String(field.groupCode).toLowerCase() === "productcode") && !["name", "categoryId", "brand", "productCode", "normalizedBarcode", "price", "quantity", "variants", "relatedProducts"].includes(field.formCode) && !isRelatedProductsField(field))
     : [];
   const productAttributes = sanitizeAttributeValues(req.body?.productAttributes, masterFields);
   const rootCodeAttributes = req.body?.productAttributes && typeof req.body.productAttributes === "object"
@@ -1370,7 +1449,7 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
 
   const themeFields = hasVariants
     ? categoryFields.filter((field) =>
-        field.isOffer !== true && field.isVariant === true && String(field.groupCode).toLowerCase() !== "productcode",
+        field.isOffer !== true && field.isVariant === true && String(field.groupCode).toLowerCase() !== "productcode" && !isRelatedProductsField(field),
       )
     : [];
   const variantThemes = [...new Set(themeFields.map((field) => field.formCode))];
@@ -1413,6 +1492,7 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
       categoryName: category.name,
       brandName: brand.name,
       ...productAttributes,
+      relatedProducts,
       hasVariants,
       variantThemes,
       variantValues,

@@ -24,6 +24,7 @@ import { embedProduct } from "../utils/embedProduct.js";
 import { buildEmbeddingText } from "../utils/embedding.js";
 import { deleteS3Object } from "../utils/s3.js";
 import { isValidBarcode } from "../utils/barcode.js";
+import { normalizeRelatedProducts } from "../utils/related-products.js";
 import { sanitizeProductTranslations } from "../utils/product-locale.js";
 import { attachSellerOffers } from "./catalog.controller.js";
 
@@ -456,6 +457,16 @@ type PrepareResult =
 
 async function prepareProductPayload(formData: any): Promise<PrepareResult> {
   const sanitized = preSanitizeRefs(formData ?? {});
+  // Normalize related-product shapes (including Mongoose ObjectIds on merged
+  // edit-request payloads) before Zod validation, which only accepts string ids.
+  if (Array.isArray(sanitized.relatedProducts)) {
+    sanitized.relatedProducts = normalizeRelatedProducts(sanitized.relatedProducts, {
+      excludeId: sanitized._id,
+    }).map((entry) => ({
+      product: entry.product.toString(),
+      relationshipType: entry.relationshipType,
+    }));
+  }
   const validated = safeValidateProductCreateOrUpdate(sanitized);
   if (!validated.success) {
     return { ok: false, error: `Validation failed: ${validated.error}` };
