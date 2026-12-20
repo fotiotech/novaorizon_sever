@@ -5,9 +5,17 @@ import SellerListing from "../models/SellerListing.js";
 import Order from "../models/Order.js";
 import Shipping from "../models/Shipping.js";
 import Address from "../models/Address.js";
+import Carrier from "../models/Carrier.js";
 import { PaymentMethod } from "../models/PaymentMethod.js";
 import { connection } from "../config/db.js";
-import { quoteShippingPrice } from "./shipping-price.js";
+import { loadStoreCarriersByStore } from "./store-carriers.js";
+import {
+  extractCarrierIds,
+  parseEstimateDays,
+  selectPlatformShipping,
+  selectStoreShipping,
+  type SelectedShipping,
+} from "./store-shipping.js";
 import { releaseOrderItem, reserveSellerListing } from "./inventory.js";
 import { notifyAdminsAboutNewOrder } from "./notification.service.js";
 import { expireUnconfirmedSellerFulfillments, sellerConfirmationTimeoutMs } from "./seller-fulfillment.js";
@@ -115,6 +123,9 @@ export interface CheckoutOrderSummary {
     codStatus: string;
     codAmount: number;
     deliveryFee: number;
+    carrierId?: string | null;
+    carrierName?: string | null;
+    deliveryTime?: string | null;
     returnStatus: string;
     returnStatusNote?: string | null;
     returnItemsVerifiedAt?: string | null;
@@ -232,6 +243,9 @@ export function toCheckoutSummary(order: any): CheckoutOrderSummary {
       codStatus: String(group.codStatus ?? "cash_due"),
       codAmount: Number(group.codAmount) || 0,
       deliveryFee: Number(group.deliveryFee) || 0,
+      carrierId: group.carrierId ? String(group.carrierId) : null,
+      carrierName: group.carrierName ? String(group.carrierName) : null,
+      deliveryTime: group.deliveryTime ? String(group.deliveryTime) : null,
       returnStatus: String(group.returnStatus ?? "not_requested"),
       returnStatusNote: group.returnStatusNote ? String(group.returnStatusNote) : null,
       returnItemsVerifiedAt: group.returnItemsVerifiedAt ? new Date(group.returnItemsVerifiedAt).toISOString() : null,
@@ -455,6 +469,8 @@ export async function createCheckoutOrder(
       itemIndexes: number[];
       subtotal: number;
       deliveryFee: number;
+      preferredCarrierIds: Set<string>;
+      selectedShipping?: SelectedShipping;
     }>();
     let legacyLineCount = 0;
 
@@ -574,9 +590,17 @@ export async function createCheckoutOrder(
           itemIndexes: [],
           subtotal: 0,
           deliveryFee: 0,
+          preferredCarrierIds: new Set<string>(),
         };
         group.itemIndexes.push(itemIndex);
         group.subtotal += unitPrice * quantity;
+        // Prefer the carrier actually selected on the offer/variant.
+        for (const carrierId of [
+          ...extractCarrierIds(sellerOffer.listing?.attributes?.carrier),
+          ...extractCarrierIds(sellerOffer.listingVariant?.attributes?.carrier),
+        ]) {
+          group.preferredCarrierIds.add(carrierId);
+        }
         fulfillmentBySeller.set(key, group);
       } else {
         legacyLineCount += 1;
@@ -618,65 +642,44 @@ export async function createCheckoutOrder(
     );
 
     let shippingCost = 0;
-    if (legacyLineCount > 0 && input.carrierId) {
-      try {
-        shippingCost = await quoteShippingPrice(
-          clean(input.carrierId, 40),
-          shippingAddress.region,
-        );
-      } catch {
-        return {
-          success: false,
-          error: "Shipping is not available for the selected address.",
-        };
+    let legacyShipping: SelectedShipping | null = null;
+    if (legacyLineCount > 0) {
+      const platformCarriers: any[] = await Carrier.find({ storeId: null }).lean();
+      const selected = selectPlatformShipping({
+        carriers: platformCarriers,
+        carrierId: input.carrierId,
+        subtotal,
+        address: shippingAddress,
+      });
+      if (!selected.ok) {
+        return { success: false, error: selected.error };
       }
+      legacyShipping = selected.shipping;
+      shippingCost += selected.shipping.fee;
     }
 
-    const destinationRegions = new Set(
-      [shippingAddress.region, shippingAddress.city]
-        .map((value) => value.trim().toLocaleLowerCase())
-        .filter(Boolean),
-    );
-    for (const group of fulfillmentBySeller.values()) {
-      const seller = group.seller;
-      const sellerCountry = clean(seller.pickupAddress?.country, 2).toUpperCase();
-      const countryName = sellerCountry
-        ? new Intl.DisplayNames(["en"], { type: "region" }).of(sellerCountry)
-        : undefined;
-      const countryMatches =
-        !sellerCountry ||
-        sellerCountry === shippingAddress.country.trim().toUpperCase() ||
-        countryName?.toLocaleLowerCase() === shippingAddress.country.trim().toLocaleLowerCase();
-      if (!countryMatches) {
-        return {
-          success: false,
-          error: `${seller.businessName} does not deliver to the selected country.`,
-        };
+    if (fulfillmentBySeller.size > 0) {
+      const carriersByStore = await loadStoreCarriersByStore([
+        ...fulfillmentBySeller.keys(),
+      ]);
+      for (const [storeKey, group] of fulfillmentBySeller.entries()) {
+        const seller = group.seller;
+        // selectStoreShipping performs both the pickup-country availability
+        // check and the serving-region/carrier selection.
+        const selected = selectStoreShipping({
+          store: seller,
+          carriers: carriersByStore.get(storeKey) ?? [],
+          preferredCarrierIds: [...group.preferredCarrierIds],
+          subtotal: group.subtotal,
+          address: shippingAddress,
+        });
+        if (!selected.ok) {
+          return { success: false, error: selected.error };
+        }
+        group.selectedShipping = selected.shipping;
+        group.deliveryFee = selected.shipping.fee;
+        shippingCost += selected.shipping.fee;
       }
-      const allowedRegions = (seller.deliveryRegions ?? [])
-        .map((value: unknown) => clean(value, 100).toLocaleLowerCase())
-        .filter(Boolean);
-      if (
-        !allowedRegions.includes("all") &&
-        !allowedRegions.includes("*") &&
-        !allowedRegions.some((region: string) => destinationRegions.has(region))
-      ) {
-        return {
-          success: false,
-          error: `${seller.businessName} does not deliver to the selected city or region.`,
-        };
-      }
-      const freeThreshold = seller.freeDeliveryThreshold == null
-        ? null
-        : Number(seller.freeDeliveryThreshold);
-      group.deliveryFee =
-        freeThreshold !== null &&
-        Number.isFinite(freeThreshold) &&
-        freeThreshold >= 0 &&
-        group.subtotal >= freeThreshold
-          ? 0
-          : Math.max(0, Number(seller.deliveryFee) || 0);
-      shippingCost += group.deliveryFee;
     }
 
     const promoCart: PromotionCart = {
@@ -743,9 +746,20 @@ export async function createCheckoutOrder(
             payoutId: null,
           },
         },
-        deliveryEstimateDays: Number(group.seller.estimatedDeliveryDays) || 3,
-        deliveryInstructions: clean(group.seller.deliveryInstructions, 1000) || null,
-        deliveryRegion: shippingAddress.region,
+        carrierId:
+          group.selectedShipping?.carrierId &&
+          mongoose.Types.ObjectId.isValid(group.selectedShipping.carrierId)
+            ? new mongoose.Types.ObjectId(group.selectedShipping.carrierId)
+            : null,
+        carrierName: clean(group.selectedShipping?.carrierName, 120) || null,
+        deliveryTime: clean(group.selectedShipping?.eta, 80) || null,
+        deliveryEstimateDays: parseEstimateDays(
+          group.selectedShipping?.eta,
+          Number(group.seller.estimatedDeliveryDays) || 3,
+        ),
+        deliveryInstructions:
+          clean(group.selectedShipping?.instructions, 1000) || null,
+        deliveryRegion: clean(shippingAddress.region || shippingAddress.city, 100),
       };
     });
 
@@ -843,6 +857,31 @@ export async function createCheckoutOrder(
       reservedSellerStock.push({ listingId, listingVariantId, quantity: line.quantity });
     }
 
+    const sellerCarrierNames = Array.from(
+      new Set(
+        sellerFulfillments
+          .map((group: any) => clean(group.carrierName, 120))
+          .filter(Boolean),
+      ),
+    );
+    const legacyCarrierId =
+      legacyLineCount > 0 &&
+      input.carrierId &&
+      mongoose.Types.ObjectId.isValid(input.carrierId) &&
+      (!legacyShipping?.carrierId ||
+        legacyShipping.carrierId === input.carrierId)
+        ? new mongoose.Types.ObjectId(input.carrierId)
+        : null;
+    const primaryCarrierId =
+      legacyShipping?.carrierId && mongoose.Types.ObjectId.isValid(legacyShipping.carrierId)
+        ? new mongoose.Types.ObjectId(legacyShipping.carrierId)
+        : (sellerFulfillments.find((group: any) => group.carrierId)?.carrierId ??
+          legacyCarrierId);
+    const shippingCarrierLabel =
+      clean(legacyShipping?.carrierName, 120) ||
+      clean(sellerCarrierNames.join(", "), 120) ||
+      undefined;
+
     const created: any = await Order.create({
       orderNumber,
       idempotencyKey,
@@ -869,12 +908,9 @@ export async function createCheckoutOrder(
       billingAddress,
       shippingAddress: {
         ...shippingAddress,
-        carrier: clean(input.shippingAddress?.carrier, 120) || undefined,
+        carrier: shippingCarrierLabel,
       },
-      carrierId:
-        input.carrierId && mongoose.Types.ObjectId.isValid(input.carrierId)
-          ? new mongoose.Types.ObjectId(input.carrierId)
-          : null,
+      carrierId: primaryCarrierId,
       orderStatus: "pending",
       shippingStatus: "pending",
       notes: clean(input.notes, 1000) || undefined,

@@ -41,6 +41,9 @@ const HEX_24 = /^[a-f0-9]{24}$/i;
 const normalizeKey = (k: string) =>
   String(k ?? "").replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
 
+const isCarrierCode = (k: unknown) =>
+  normalizeKey(String(k ?? "")).replace(/[^a-z0-9]/gi, "").toLowerCase() === "carrier";
+
 /* ----------------------------- helpers ---------------------------------- */
 
 function toObjectId(value: any): mongoose.Types.ObjectId | null {
@@ -282,6 +285,8 @@ async function getCategoryAttributeInfo(
           offerCodes.add(code);
           continue;
         }
+        // Carriers are store shipping configuration, not product attributes.
+        if (isCarrierCode(attr.code)) continue;
         if (groupCode === "productCode") productCodeFieldCodes.add(code);
         if (attr.isRequired) {
           if (attr.code !== "sale_price" && attr.code !== "salePrice") {
@@ -480,10 +485,13 @@ async function prepareProductPayload(formData: any): Promise<PrepareResult> {
   const baseData: any = { ...data };
   delete baseData._id;
   delete baseData.normalizedBarcode;
+  // Carriers belong to store shipping settings; product forms no longer own them.
+  for (const key of Object.keys(baseData)) {
+    if (isCarrierCode(key)) delete baseData[key];
+  }
 
   const nextCategory = coerceRef(data.categoryId);
   const nextBrand = coerceRef(data.brand);
-  const nextCarrier = coerceRef(data.carrier);
 
   if (
     nextCategory === null &&
@@ -538,13 +546,14 @@ async function prepareProductPayload(formData: any): Promise<PrepareResult> {
   }
 
   delete payload.brand;
-  delete payload.carrier;
+  for (const key of Object.keys(payload)) {
+    if (isCarrierCode(key)) delete payload[key];
+  }
   delete payload.categoryId;
   delete payload[RECREATE_SOURCE_FIELD];
 
   if (nextCategory !== undefined) payload.categoryId = nextCategory;
   if (nextBrand !== undefined) payload.brand = nextBrand;
-  if (nextCarrier !== undefined) payload.carrier = nextCarrier;
 
   if (data.name) payload.slug = generateSlug(data.name, data.department);
 
@@ -1073,6 +1082,7 @@ export async function updateSellerCreatedProduct(req: Request, res: Response): P
         if (field.isOffer === true) continue;
         const code = String(field.code ?? "");
         if (!code) continue;
+        if (String(code).replace(/[^a-z0-9]/gi, "").toLowerCase() === "carrier") continue;
         allowed.add(code);
         allowed.add(normalizeKey(code));
         if (field.isVariant === true || field.isVariantAttribute === true || String(group.code ?? "").toLowerCase() === "productcode") {
@@ -1425,10 +1435,11 @@ export async function recreateProduct(
 
   const brandId = coerceRef(original.brand);
   const categoryId = coerceRef(original.categoryId);
-  const carrierId = coerceRef(original.carrier);
   draftData.brand = brandId ? brandId.toString() : "";
   draftData.categoryId = categoryId ? categoryId.toString() : "";
-  draftData.carrier = carrierId ? carrierId.toString() : "";
+  for (const key of Object.keys(draftData)) {
+    if (isCarrierCode(key)) delete draftData[key];
+  }
 
   draftData.productCode = sanitizeProductCode(original.productCode);
 

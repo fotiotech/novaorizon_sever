@@ -13,6 +13,10 @@ export interface ICarrier {
   email: string;
   regionsServed: ICarrierRegion[];
   costWeight: number;
+  /** Optional store-wide/carrier-level free delivery threshold (XAF). */
+  freeDeliveryThreshold?: number | null;
+  /** Optional delivery instructions shown in storefronts and orders. */
+  deliveryInstructions?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -42,6 +46,8 @@ const CarrierSchema = new Schema<ICarrier, CarrierModel>(
     email: { type: String, default: "", trim: true, lowercase: true },
     regionsServed: { type: [RegionSchema], required: true },
     costWeight: { type: Number, required: true },
+    freeDeliveryThreshold: { type: Number, default: null, min: 0 },
+    deliveryInstructions: { type: String, default: null, trim: true, maxlength: 1000 },
   },
   { timestamps: true },
 );

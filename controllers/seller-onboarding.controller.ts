@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import slugify from "slugify";
 import { randomBytes } from "node:crypto";
 import Store from "../models/Store.js";
+import Carrier from "../models/Carrier.js";
 import User from "../models/User.js";
 import { connection } from "../config/db.js";
 import {
@@ -303,6 +304,38 @@ export async function saveSellerOnboardingStore(
   store.estimatedDeliveryDays = Math.round(estimatedDeliveryDays);
   store.deliveryInstructions = deliveryInstructions || null;
   await store.save();
+
+  // Store shipping details are modeled as Carrier documents. Onboarding still
+  // collects the initial delivery terms; mirror them into the store's default
+  // carrier so storefronts/checkout can select and quote it immediately.
+  const existingCarriers = await Carrier.find({ storeId: store._id })
+    .select("_id name")
+    .lean();
+  const defaultCarrierName = "Standard delivery";
+  const defaultCarrier = {
+    name: defaultCarrierName,
+    contact: phone || businessName || "Store",
+    email,
+    costWeight: 0,
+    regionsServed: deliveryRegions.map((region) => ({
+      region,
+      basePrice: deliveryFee,
+      averageDeliveryTime: `${Math.round(estimatedDeliveryDays)} day${Math.round(estimatedDeliveryDays) === 1 ? "" : "s"}`,
+    })),
+    freeDeliveryThreshold,
+    deliveryInstructions: deliveryInstructions || null,
+  };
+  const existingDefault = existingCarriers.find(
+    (carrier: any) => carrier.name === defaultCarrierName,
+  );
+  if (existingDefault) {
+    await Carrier.updateOne(
+      { _id: existingDefault._id },
+      { $set: defaultCarrier },
+    );
+  } else if (existingCarriers.length === 0) {
+    await Carrier.create({ storeId: store._id, ...defaultCarrier });
+  }
 
   const user = await User.findById(req.user.id).lean();
   res.json({ data: payloadFor(user, store.toObject()) });

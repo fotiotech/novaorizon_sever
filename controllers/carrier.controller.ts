@@ -18,6 +18,24 @@ function toObjectIdOrThrow(id: string, field = "id"): mongoose.Types.ObjectId {
   return new mongoose.Types.ObjectId(id);
 }
 
+function parseFreeThreshold(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || value === "") return null;
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric < 0) {
+    throw new ValidationError({
+      freeDeliveryThreshold: ["Free delivery threshold must be zero or greater."],
+    });
+  }
+  return numeric;
+}
+
+function parseDeliveryInstructions(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  return String(value).trim().slice(0, 1000) || null;
+}
+
 function sanitizeRegions(raw: any): any[] {
   if (!Array.isArray(raw)) return [];
   return raw.map((r) => {
@@ -73,6 +91,8 @@ export async function createCarrier(
     throw new ValidationError({ costWeight: ["Must be a number"] });
 
   const regionsServed = sanitizeRegions(body.regionsServed);
+  const freeDeliveryThreshold = parseFreeThreshold(body.freeDeliveryThreshold);
+  const deliveryInstructions = parseDeliveryInstructions(body.deliveryInstructions);
 
   await connection();
   const carrier = new Carrier({
@@ -81,6 +101,8 @@ export async function createCarrier(
     email,
     regionsServed,
     costWeight,
+    ...(freeDeliveryThreshold !== undefined ? { freeDeliveryThreshold } : {}),
+    ...(deliveryInstructions !== undefined ? { deliveryInstructions } : {}),
   });
   await carrier.save();
 
@@ -116,6 +138,8 @@ export async function getMyStoreCarriers(
       email: carrier.email,
       regionsServed: carrier.regionsServed ?? [],
       costWeight: carrier.costWeight ?? 0,
+      freeDeliveryThreshold: carrier.freeDeliveryThreshold ?? null,
+      deliveryInstructions: carrier.deliveryInstructions ?? null,
     })),
   });
 }
@@ -150,6 +174,8 @@ export async function createMyStoreCarrier(
   if (regionsServed.length === 0) {
     throw new ValidationError({ regionsServed: ["Add at least one delivery region."] });
   }
+  const freeDeliveryThreshold = parseFreeThreshold(body.freeDeliveryThreshold);
+  const deliveryInstructions = parseDeliveryInstructions(body.deliveryInstructions);
   const carrier = await Carrier.create({
     storeId: new mongoose.Types.ObjectId(req.seller!.id),
     name,
@@ -157,6 +183,8 @@ export async function createMyStoreCarrier(
     email: email.toLowerCase(),
     regionsServed,
     costWeight,
+    ...(freeDeliveryThreshold !== undefined ? { freeDeliveryThreshold } : {}),
+    ...(deliveryInstructions !== undefined ? { deliveryInstructions } : {}),
   });
   res.status(201).json({ success: true, data: carrier.toJSON() });
 }
@@ -207,6 +235,14 @@ export async function updateMyStoreCarrier(
     }
     carrier.regionsServed = regionsServed;
   }
+  const freeDeliveryThreshold = parseFreeThreshold(body.freeDeliveryThreshold);
+  if (freeDeliveryThreshold !== undefined) {
+    carrier.freeDeliveryThreshold = freeDeliveryThreshold;
+  }
+  const deliveryInstructions = parseDeliveryInstructions(body.deliveryInstructions);
+  if (deliveryInstructions !== undefined) {
+    carrier.deliveryInstructions = deliveryInstructions;
+  }
 
   await carrier.save();
   res.json({ success: true, data: carrier.toJSON() });
@@ -246,7 +282,9 @@ export async function getCarrierById(
   const id = param(req, "id");
   toObjectIdOrThrow(id);
   await connection();
-  const carrier = await Carrier.findById(id).lean();
+  // Admin carrier routes manage platform carriers only; store-owned carriers
+  // use /api/sellers/me/carriers with store scoping and in-use checks.
+  const carrier = await Carrier.findOne({ _id: id, storeId: null }).lean();
   if (!carrier) throw new AppError("Carrier not found", 404);
   res.json({ data: { ...carrier, _id: (carrier as any)._id.toString() } });
 }
@@ -284,9 +322,17 @@ export async function updateCarrier(
   if (body.regionsServed !== undefined) {
     update.regionsServed = sanitizeRegions(body.regionsServed);
   }
+  const freeDeliveryThreshold = parseFreeThreshold(body.freeDeliveryThreshold);
+  if (freeDeliveryThreshold !== undefined) {
+    update.freeDeliveryThreshold = freeDeliveryThreshold;
+  }
+  const deliveryInstructions = parseDeliveryInstructions(body.deliveryInstructions);
+  if (deliveryInstructions !== undefined) {
+    update.deliveryInstructions = deliveryInstructions;
+  }
 
-  const updated = await Carrier.findByIdAndUpdate(
-    id,
+  const updated = await Carrier.findOneAndUpdate(
+    { _id: id, storeId: null },
     { $set: update },
     { new: true, runValidators: true },
   );
@@ -304,9 +350,11 @@ export async function deleteCarrier(
   toObjectIdOrThrow(id);
   await connection();
 
-  await Product.updateMany({ carrier: id }, { $unset: { carrier: "" } });
-  const deleted = await Carrier.findByIdAndDelete(id);
+  // Only platform carriers can be deleted here; store carriers require the
+  // store-scoped endpoint and its in-use check.
+  const deleted = await Carrier.findOneAndDelete({ _id: id, storeId: null });
   if (!deleted) throw new AppError("Carrier not found", 404);
+  await Product.updateMany({ carrier: id }, { $unset: { carrier: "" } });
   res.json({ success: true, message: "Carrier deleted" });
 }
 
@@ -339,12 +387,28 @@ export async function calculateShippingPrice(
   const basePrice = regionDetails.basePrice;
   const costWeight = carrier.costWeight || 0;
   const w = Number(weight) || 0;
-  const shippingPrice = basePrice + w * costWeight;
+  const subtotal = Number(req.body?.subtotal);
+  const threshold =
+    carrier.freeDeliveryThreshold == null
+      ? null
+      : Number(carrier.freeDeliveryThreshold);
+  const freeDelivery =
+    threshold !== null &&
+    Number.isFinite(threshold) &&
+    threshold >= 0 &&
+    Number.isFinite(subtotal) &&
+    subtotal >= threshold;
+  const shippingPrice = freeDelivery ? 0 : basePrice + w * costWeight;
 
   res.json({
     data: {
       ...(regionDetails.toObject?.() ?? regionDetails),
       _id: regionDetails._id?.toString(),
+      carrierId: String(carrier._id),
+      carrierName: carrier.name,
+      averageDeliveryTime: regionDetails.averageDeliveryTime,
+      freeDeliveryThreshold: threshold,
+      deliveryInstructions: carrier.deliveryInstructions ?? null,
       shippingPrice,
     },
   });

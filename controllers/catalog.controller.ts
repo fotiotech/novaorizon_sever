@@ -25,6 +25,12 @@ import { promotionMatchesProduct } from "../utils/promotion-rules.js";
 import { attachPromotionCollectionMembership } from "../utils/promotion-membership.js";
 import { getStoreProductIdSet } from "../utils/store-catalog-scope.js";
 import { localizeProduct, productLocale } from "../utils/product-locale.js";
+import { loadStoreCarriersByStore } from "../utils/store-carriers.js";
+import {
+  deriveStoreShipping,
+  extractCarrierIds,
+  storeCountryInfo,
+} from "../utils/store-shipping.js";
 
 /**
  * Public, read-only catalogue surface for the storefront.
@@ -60,41 +66,57 @@ export async function attachSellerOffers(
   })
     .populate({
       path: "sellerId",
-      select: "businessName slug status deliveryFee freeDeliveryThreshold deliveryRegions estimatedDeliveryDays deliveryInstructions ratingAverage ratingCount followerCount",
+      select: "businessName slug status pickupAddress deliveryFee freeDeliveryThreshold deliveryRegions estimatedDeliveryDays deliveryInstructions ratingAverage ratingCount followerCount",
       match: { status: "approved" },
     })
     .lean();
 
   const grouped = new Map<string, any[]>();
+  const storeIds = new Set<string>();
   for (const listing of listings) {
     if (!listing.sellerId) continue;
+    storeIds.add(String(listing.sellerId._id));
     const key = String(listing.productId);
     const rows = grouped.get(key) ?? [];
     rows.push(listing);
     grouped.set(key, rows);
   }
+  const carriersByStore = await loadStoreCarriersByStore([...storeIds]);
 
   for (const [productId, rows] of grouped) {
     const product = byId.get(productId);
     if (!product) continue;
-    const offers = rows.map((listing) => ({
-      _id: String(listing._id),
-      sellerId: String(listing.sellerId._id),
-      sellerName: listing.sellerId.businessName,
-      sellerSlug: listing.sellerId.slug,
-      sellerRatingAverage: Number(listing.sellerId.ratingAverage) || 0,
-      sellerReviewCount: Number(listing.sellerId.ratingCount) || 0,
-      sellerFollowerCount: Number(listing.sellerId.followerCount) || 0,
-      price: Number(listing.price) || 0,
-      availableQuantity: Math.max(0, (Number(listing.quantity) || 0) - (Number(listing.reserved) || 0)),
-      condition: listing.condition ?? "new",
-      deliveryFee: Number(listing.sellerId.deliveryFee) || 0,
-      freeDeliveryThreshold: listing.sellerId.freeDeliveryThreshold ?? null,
-      deliveryRegions: listing.sellerId.deliveryRegions ?? [],
-      estimatedDeliveryDays: Number(listing.sellerId.estimatedDeliveryDays) || 3,
-      deliveryInstructions: listing.sellerId.deliveryInstructions ?? null,
-      variants: listing.variants ?? [],
-    }));
+    const offers = rows.map((listing) => {
+      const sellerId = String(listing.sellerId._id);
+      const shipping = deriveStoreShipping(
+        listing.sellerId,
+        carriersByStore.get(sellerId) ?? [],
+      );
+      const country = storeCountryInfo(listing.sellerId);
+      return {
+        _id: String(listing._id),
+        sellerId,
+        sellerName: listing.sellerId.businessName,
+        sellerSlug: listing.sellerId.slug,
+        sellerRatingAverage: Number(listing.sellerId.ratingAverage) || 0,
+        sellerReviewCount: Number(listing.sellerId.ratingCount) || 0,
+        sellerFollowerCount: Number(listing.sellerId.followerCount) || 0,
+        price: Number(listing.price) || 0,
+        availableQuantity: Math.max(0, (Number(listing.quantity) || 0) - (Number(listing.reserved) || 0)),
+        condition: listing.condition ?? "new",
+        // Store shipping details are derived from the store's Carrier records.
+        shippingCarriers: shipping.shippingCarriers,
+        preferredCarrierIds: extractCarrierIds(listing.attributes?.carrier),
+        deliveryFee: shipping.deliveryFee,
+        freeDeliveryThreshold: shipping.freeDeliveryThreshold,
+        deliveryRegions: shipping.deliveryRegions,
+        estimatedDeliveryDays: shipping.estimatedDeliveryDays,
+        deliveryInstructions: shipping.deliveryInstructions,
+        pickupCountry: country.pickupCountry,
+        pickupCountryName: country.pickupCountryName,
+        variants: listing.variants ?? [],
+      };
+    });
     product.sellerOffers = offers;
     product.sellerOfferCount = offers.length;
 
@@ -105,22 +127,36 @@ export async function attachSellerOffers(
           .flatMap((offer: any) =>
             offer.variants
               .filter((entry: any) => entry.isActive !== false && String(entry.variantId) === variantId)
-              .map((entry: any) => ({
-                ...entry,
-                sellerListingId: offer._id,
-                sellerId: offer.sellerId,
-                sellerName: offer.sellerName,
-                sellerSlug: offer.sellerSlug,
-                sellerRatingAverage: offer.sellerRatingAverage,
-                sellerReviewCount: offer.sellerReviewCount,
-                sellerFollowerCount: offer.sellerFollowerCount,
-                deliveryFee: offer.deliveryFee,
-                freeDeliveryThreshold: offer.freeDeliveryThreshold,
-                deliveryRegions: offer.deliveryRegions,
-                estimatedDeliveryDays: offer.estimatedDeliveryDays,
-                deliveryInstructions: offer.deliveryInstructions,
-                availableQuantity: Math.max(0, Number(entry.quantity || 0) - Number(entry.reserved || 0)),
-              })),
+              .map((entry: any) => {
+                // Checkout unions listing + variant preferred carriers, so the
+                // public variant offer mirrors that precedence exactly.
+                const preferredCarrierIds = Array.from(
+                  new Set([
+                    ...extractCarrierIds(offer.preferredCarrierIds),
+                    ...extractCarrierIds(entry?.attributes?.carrier),
+                  ]),
+                );
+                return {
+                  ...entry,
+                  sellerListingId: offer._id,
+                  sellerId: offer.sellerId,
+                  sellerName: offer.sellerName,
+                  sellerSlug: offer.sellerSlug,
+                  sellerRatingAverage: offer.sellerRatingAverage,
+                  sellerReviewCount: offer.sellerReviewCount,
+                  sellerFollowerCount: offer.sellerFollowerCount,
+                  shippingCarriers: offer.shippingCarriers,
+                  preferredCarrierIds,
+                  deliveryFee: offer.deliveryFee,
+                  freeDeliveryThreshold: offer.freeDeliveryThreshold,
+                  deliveryRegions: offer.deliveryRegions,
+                  estimatedDeliveryDays: offer.estimatedDeliveryDays,
+                  deliveryInstructions: offer.deliveryInstructions,
+                  pickupCountry: offer.pickupCountry,
+                  pickupCountryName: offer.pickupCountryName,
+                  availableQuantity: Math.max(0, Number(entry.quantity || 0) - Number(entry.reserved || 0)),
+                };
+              }),
           )
           .sort((a: any, b: any) => Number(a.price) - Number(b.price));
         if (!variantOffers.length) return variant;
@@ -545,6 +581,8 @@ export async function listPublicCarriers(
       name: c.name,
       regionsServed: c.regionsServed ?? [],
       costWeight: c.costWeight ?? 0,
+      freeDeliveryThreshold: c.freeDeliveryThreshold ?? null,
+      deliveryInstructions: c.deliveryInstructions ?? null,
     })),
   });
 }

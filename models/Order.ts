@@ -90,6 +90,11 @@ export interface ISellerFulfillmentGroup {
       eligibleAt?: Date | null;
     };
   };
+  /** Carrier selected/calculated for this store fulfillment. */
+  carrierId?: Types.ObjectId | null;
+  carrierName?: string | null;
+  /** Human delivery window from the carrier's matching region (e.g. "2-3 days"). */
+  deliveryTime?: string | null;
   deliveryEstimateDays: number;
   deliveryRegion: string;
   deliveryInstructions?: string | null;
@@ -259,6 +264,9 @@ const SellerFulfillmentGroupSchema = new Schema<ISellerFulfillmentGroup>(
       ),
       default: null,
     },
+    carrierId: { type: Schema.Types.ObjectId, ref: "Carrier", default: null },
+    carrierName: { type: String, default: null, trim: true, maxlength: 120 },
+    deliveryTime: { type: String, default: null, trim: true, maxlength: 80 },
     deliveryEstimateDays: { type: Number, default: 3, min: 1 },
     deliveryRegion: { type: String, default: "" },
     deliveryInstructions: { type: String, default: null, maxlength: 1000 },

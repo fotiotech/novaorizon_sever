@@ -292,7 +292,7 @@ function sanitizeAttributeValues(input: unknown, fields: any[]): Record<string, 
   const reserved = new Set([
     "name", "categoryId", "brand", "productCode", "normalizedBarcode",
     "price", "listPrice", "quantity", "reserved", "variants", "variantId",
-    "relatedProducts",
+    "relatedProducts", "carrier",
   ]);
   for (const field of fields) {
     const key = String(field.formCode ?? formKey(field.code));
@@ -485,24 +485,41 @@ export async function updateMyStoreDetails(req: Request, res: Response): Promise
     throw new AppError("This store is suspended. Contact Novaorizon support before changing its account details.", 403);
   }
 
-  const businessName = clean(req.body?.businessName, 120);
-  const legalName = clean(req.body?.legalName, 160);
-  const phone = clean(req.body?.phone, 40);
-  const email = clean(req.body?.email ?? req.user?.email, 200).toLowerCase();
-  const pickupAddress = {
-    street: clean(req.body?.pickupAddress?.street, 240),
-    city: clean(req.body?.pickupAddress?.city, 100),
-    region: clean(req.body?.pickupAddress?.region, 100),
-    country: clean(req.body?.pickupAddress?.country, 2).toUpperCase(),
-  };
-  const deliveryRegions: string[] = Array.isArray(req.body?.deliveryRegions)
-    ? Array.from(new Set<string>(req.body.deliveryRegions.map((value: unknown) => clean(value, 100)).filter(Boolean)))
-    : [];
-  const deliveryFee = Number(req.body?.deliveryFee);
-  const freeDeliveryThreshold = req.body?.freeDeliveryThreshold === "" || req.body?.freeDeliveryThreshold == null
-    ? null
-    : Number(req.body.freeDeliveryThreshold);
-  const estimatedDeliveryDays = Number(req.body?.estimatedDeliveryDays ?? 3);
+  const body = req.body ?? {};
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(body, key);
+  const businessName = has("businessName") ? clean(body.businessName, 120) : clean(seller.businessName, 120);
+  const legalName = has("legalName") ? clean(body.legalName, 160) : clean(seller.legalName, 160);
+  const phone = has("phone") ? clean(body.phone, 40) : clean(seller.phone, 40);
+  const email = has("email") ? clean(body.email, 200).toLowerCase() : clean(seller.email ?? req.user?.email, 200).toLowerCase();
+  const currentPickup = seller.pickupAddress ?? {};
+  const pickupAddress = has("pickupAddress")
+    ? {
+        street: clean(body.pickupAddress?.street, 240),
+        city: clean(body.pickupAddress?.city, 100),
+        region: clean(body.pickupAddress?.region, 100),
+        country: clean(body.pickupAddress?.country, 2).toUpperCase(),
+      }
+    : {
+        street: clean(currentPickup.street, 240),
+        city: clean(currentPickup.city, 100),
+        region: clean(currentPickup.region, 100),
+        country: clean(currentPickup.country, 2).toUpperCase(),
+      };
+  const deliveryRegions: string[] = has("deliveryRegions")
+    ? (Array.isArray(body.deliveryRegions)
+        ? Array.from(new Set<string>(body.deliveryRegions.map((value: unknown) => clean(value, 100)).filter(Boolean)))
+        : [])
+    : (seller.deliveryRegions ?? []);
+  const deliveryFee = has("deliveryFee") ? Number(body.deliveryFee) : Number(seller.deliveryFee ?? 0);
+  const freeDeliveryThreshold = has("freeDeliveryThreshold")
+    ? (body.freeDeliveryThreshold === "" || body.freeDeliveryThreshold == null ? null : Number(body.freeDeliveryThreshold))
+    : (seller.freeDeliveryThreshold ?? null);
+  const estimatedDeliveryDays = has("estimatedDeliveryDays")
+    ? Number(body.estimatedDeliveryDays)
+    : Number(seller.estimatedDeliveryDays ?? 3);
+  const deliveryInstructions = has("deliveryInstructions")
+    ? (clean(body.deliveryInstructions, 1000) || null)
+    : (seller.deliveryInstructions ?? null);
   const errors: Record<string, string[] | undefined> = {
     businessName: businessName ? undefined : ["Store name is required."],
     legalName: legalName ? undefined : ["Legal business name is required."],
@@ -511,7 +528,7 @@ export async function updateMyStoreDetails(req: Request, res: Response): Promise
     pickupAddress: pickupAddress.street && pickupAddress.city && pickupAddress.region && pickupAddress.country.length === 2
       ? undefined
       : ["Complete pickup address and two-letter country code are required."],
-    deliveryRegions: deliveryRegions.length > 0 ? undefined : ["Add at least one delivery region."],
+    deliveryRegions: has("deliveryRegions") && deliveryRegions.length === 0 ? ["Add at least one delivery region."] : undefined,
     deliveryFee: Number.isFinite(deliveryFee) && deliveryFee >= 0 ? undefined : ["Delivery fee must be zero or greater."],
     freeDeliveryThreshold: freeDeliveryThreshold === null || (Number.isFinite(freeDeliveryThreshold) && freeDeliveryThreshold >= 0)
       ? undefined
@@ -528,14 +545,14 @@ export async function updateMyStoreDetails(req: Request, res: Response): Promise
   seller.legalName = legalName;
   seller.phone = phone;
   seller.email = email;
-  seller.website = clean(req.body?.website, 300) || null;
-  seller.registrationNumber = clean(req.body?.registrationNumber, 100) || null;
+  if (has("website")) seller.website = clean(body.website, 300) || null;
+  if (has("registrationNumber")) seller.registrationNumber = clean(body.registrationNumber, 100) || null;
   seller.pickupAddress = pickupAddress;
   seller.deliveryFee = deliveryFee;
   seller.freeDeliveryThreshold = freeDeliveryThreshold;
   seller.deliveryRegions = deliveryRegions;
   seller.estimatedDeliveryDays = estimatedDeliveryDays;
-  seller.deliveryInstructions = clean(req.body?.deliveryInstructions, 1000) || null;
+  seller.deliveryInstructions = deliveryInstructions;
   seller.setupCompletedAt = new Date();
   seller.statusNote = null;
   seller.slug = `${slug(businessName)}-${String(seller._id).slice(-6)}`;
@@ -814,6 +831,9 @@ export async function submitSellerProductEditRequest(req: Request, res: Response
         if (field.isOffer === true) continue;
         const code = String(field.code ?? "");
         if (!code) continue;
+        // Product-level carrier is store shipping configuration, not a shared
+        // product field sellers may edit through product edit requests.
+        if (String(code).replace(/[^a-z0-9]/gi, "").toLowerCase() === "carrier") continue;
         const key = formKey(code);
         if (["promotions", "offerIds", "promotionIds", "carrier", "price", "listPrice", "quantity", "lowStockThreshold"].includes(key)) continue;
         allowed.add(code);
@@ -1226,9 +1246,10 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
   const productCodeFields = categoryFields.filter((field) => String(field.groupCode).toLowerCase() === "productcode");
   const productCodeTypeField = productCodeFields.find((field) => field.formCode.toLowerCase() === "type");
   const productCodeValueField = productCodeFields.find((field) => field.formCode.toLowerCase() === "value");
-  const masterFields = categoryFields.filter((field) => field.isOffer !== true && String(field.groupCode).toLowerCase() !== "productcode" && (!hasVariants || (field.isVariant !== true && field.isVariantAttribute !== true)) && !["name", "categoryId", "brand", "productCode", "normalizedBarcode", "price", "quantity", "variants", "relatedProducts"].includes(field.formCode) && !isRelatedProductsField(field));
+  const isCarrierField = (field: any) => String(field?.code ?? "").replace(/[^a-z0-9]/gi, "").toLowerCase() === "carrier" || String(field?.formCode ?? "").replace(/[^a-z0-9]/gi, "").toLowerCase() === "carrier";
+  const masterFields = categoryFields.filter((field) => field.isOffer !== true && String(field.groupCode).toLowerCase() !== "productcode" && (!hasVariants || (field.isVariant !== true && field.isVariantAttribute !== true)) && !["name", "categoryId", "brand", "productCode", "normalizedBarcode", "price", "quantity", "variants", "relatedProducts", "carrier"].includes(field.formCode) && !isRelatedProductsField(field) && !isCarrierField(field));
   const variantFields = hasVariants
-    ? categoryFields.filter((field) => field.isOffer !== true && (field.isVariant === true || field.isVariantAttribute === true || String(field.groupCode).toLowerCase() === "productcode") && !["name", "categoryId", "brand", "productCode", "normalizedBarcode", "price", "quantity", "variants", "relatedProducts"].includes(field.formCode) && !isRelatedProductsField(field))
+    ? categoryFields.filter((field) => field.isOffer !== true && (field.isVariant === true || field.isVariantAttribute === true || String(field.groupCode).toLowerCase() === "productcode") && !["name", "categoryId", "brand", "productCode", "normalizedBarcode", "price", "quantity", "variants", "relatedProducts", "carrier"].includes(field.formCode) && !isRelatedProductsField(field) && !isCarrierField(field))
     : [];
   const productAttributes = sanitizeAttributeValues(req.body?.productAttributes, masterFields);
   const rootCodeAttributes = req.body?.productAttributes && typeof req.body.productAttributes === "object"
@@ -1449,7 +1470,7 @@ export async function createCatalogProduct(req: Request, res: Response): Promise
 
   const themeFields = hasVariants
     ? categoryFields.filter((field) =>
-        field.isOffer !== true && field.isVariant === true && String(field.groupCode).toLowerCase() !== "productcode" && !isRelatedProductsField(field),
+        field.isOffer !== true && field.isVariant === true && String(field.groupCode).toLowerCase() !== "productcode" && !isRelatedProductsField(field) && String(field.code ?? "").replace(/[^a-z0-9]/gi, "").toLowerCase() !== "carrier",
       )
     : [];
   const variantThemes = [...new Set(themeFields.map((field) => field.formCode))];
@@ -1817,7 +1838,7 @@ export async function getAdminSellerStore(req: Request, res: Response): Promise<
     .populate("statusHistory.changedBy", "name email")
     .lean();
   if (!seller) throw new AppError("Store not found.", 404);
-  const [listings, orders, payoutBatches] = await Promise.all([
+  const [listings, orders, payoutBatches, carriers] = await Promise.all([
     SellerListing.find({ sellerId: seller._id })
       .populate("productId", "name slug images status hasVariants variants")
       .sort({ updatedAt: -1 })
@@ -1828,6 +1849,7 @@ export async function getAdminSellerStore(req: Request, res: Response): Promise<
       .limit(50)
       .lean(),
     SellerPayoutBatch.find({ sellerId: seller._id }).sort({ scheduledAt: -1 }).limit(100).lean(),
+    Carrier.find({ storeId: seller._id }).sort({ name: 1 }).lean(),
   ]);
   const sellerOrders = orders.map((order: any) => {
     const fulfillment = (order.sellerFulfillments ?? []).find(
@@ -1850,7 +1872,24 @@ export async function getAdminSellerStore(req: Request, res: Response): Promise<
       items: (fulfillment.itemIndexes ?? []).map((index: number) => order.products?.[index]).filter(Boolean),
     };
   }).filter(Boolean);
-  res.json({ data: { seller, listings, orders: sellerOrders, payoutBatches } });
+  res.json({
+    data: {
+      seller,
+      listings,
+      orders: sellerOrders,
+      payoutBatches,
+      carriers: carriers.map((carrier: any) => ({
+        _id: String(carrier._id),
+        name: carrier.name,
+        contact: carrier.contact,
+        email: carrier.email,
+        costWeight: carrier.costWeight ?? 0,
+        regionsServed: carrier.regionsServed ?? [],
+        freeDeliveryThreshold: carrier.freeDeliveryThreshold ?? null,
+        deliveryInstructions: carrier.deliveryInstructions ?? null,
+      })),
+    },
+  });
 }
 
 export async function transferAdminSellerStoreOwner(req: Request, res: Response): Promise<void> {
@@ -2033,6 +2072,10 @@ export async function listMySellerOrders(req: Request, res: Response): Promise<v
           },
         } : null,
         deliveryFee: fulfillment.deliveryFee,
+        carrierId: fulfillment.carrierId ? String(fulfillment.carrierId) : null,
+        carrierName: fulfillment.carrierName ?? null,
+        deliveryTime: fulfillment.deliveryTime ?? null,
+        deliveryInstructions: fulfillment.deliveryInstructions ?? null,
         estimateDays: fulfillment.deliveryEstimateDays,
         confirmationDeadline: fulfillment.confirmationDeadline ?? null,
         region: fulfillment.deliveryRegion,
