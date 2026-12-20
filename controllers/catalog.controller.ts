@@ -104,9 +104,6 @@ export async function attachSellerOffers(
         ratingAverage: Number(listing.sellerId.ratingAverage) || 0,
         ratingCount: Math.max(0, Number(listing.sellerId.ratingCount) || 0),
         followers: Math.max(0, Number(listing.sellerId.followerCount) || 0),
-        completedOrders: 0,
-        cancelledOrders: 0,
-        activeProducts: 0,
         memberSince: listing.sellerId.createdAt
           ? new Date(listing.sellerId.createdAt).toISOString()
           : null,

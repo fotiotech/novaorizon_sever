@@ -158,9 +158,6 @@ export async function getPublicStore(req: Request, res: Response): Promise<void>
       ratingAverage: Number(store.ratingAverage) || 0,
       ratingCount: Math.max(0, Number(store.ratingCount) || 0),
       followers: Math.max(0, Number(store.followerCount) || 0),
-      completedOrders: 0,
-      cancelledOrders: 0,
-      activeProducts: 0,
       memberSince: store.createdAt ? new Date(store.createdAt).toISOString() : null,
     },
   };
