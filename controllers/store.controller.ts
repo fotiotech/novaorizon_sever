@@ -9,6 +9,7 @@ import Promotion from "../models/Promotion.js";
 import Product from "../models/Product.js";
 import SellerListing from "../models/SellerListing.js";
 import Carrier from "../models/Carrier.js";
+import { loadStorePerformance } from "../utils/store-performance.js";
 import { deriveStoreShipping, storeCountryInfo } from "../utils/store-shipping.js";
 import { connection } from "../config/db.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
@@ -140,7 +141,10 @@ export async function getPublicStore(req: Request, res: Response): Promise<void>
 
   const page = Math.max(1, Number(req.query.page) || 1);
   const pageSize = Math.min(30, Math.max(1, Number(req.query.pageSize) || 10));
-  const carriers = await Carrier.find({ storeId: store._id }).sort({ name: 1 }).lean();
+  const [carriers, performanceByStore] = await Promise.all([
+    Carrier.find({ storeId: store._id }).sort({ name: 1 }).lean(),
+    loadStorePerformance([store]),
+  ]);
   const shipping = deriveStoreShipping(store, carriers);
   const country = storeCountryInfo(store);
   // Publish only the pickup country for shipping availability; never expose the
@@ -150,6 +154,15 @@ export async function getPublicStore(req: Request, res: Response): Promise<void>
     ...shipping,
     pickupCountry: country.pickupCountry,
     pickupCountryName: country.pickupCountryName,
+    performance: performanceByStore.get(String(store._id)) ?? {
+      ratingAverage: Number(store.ratingAverage) || 0,
+      ratingCount: Math.max(0, Number(store.ratingCount) || 0),
+      followers: Math.max(0, Number(store.followerCount) || 0),
+      completedOrders: 0,
+      cancelledOrders: 0,
+      activeProducts: 0,
+      memberSince: store.createdAt ? new Date(store.createdAt).toISOString() : null,
+    },
   };
   delete storePayload.pickupAddress;
   const [reviews, total, isFollowing] = await Promise.all([

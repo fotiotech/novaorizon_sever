@@ -26,6 +26,7 @@ import { attachPromotionCollectionMembership } from "../utils/promotion-membersh
 import { getStoreProductIdSet } from "../utils/store-catalog-scope.js";
 import { localizeProduct, productLocale } from "../utils/product-locale.js";
 import { loadStoreCarriersByStore } from "../utils/store-carriers.js";
+import { loadStorePerformance } from "../utils/store-performance.js";
 import {
   deriveStoreShipping,
   extractCarrierIds,
@@ -66,22 +67,28 @@ export async function attachSellerOffers(
   })
     .populate({
       path: "sellerId",
-      select: "businessName slug status pickupAddress deliveryFee freeDeliveryThreshold deliveryRegions estimatedDeliveryDays deliveryInstructions ratingAverage ratingCount followerCount",
+      select: "businessName slug status pickupAddress deliveryFee freeDeliveryThreshold deliveryRegions estimatedDeliveryDays deliveryInstructions ratingAverage ratingCount followerCount createdAt",
       match: { status: "approved" },
     })
     .lean();
 
   const grouped = new Map<string, any[]>();
   const storeIds = new Set<string>();
+  const storesById = new Map<string, any>();
   for (const listing of listings) {
     if (!listing.sellerId) continue;
-    storeIds.add(String(listing.sellerId._id));
+    const sellerKey = String(listing.sellerId._id);
+    storeIds.add(sellerKey);
+    if (!storesById.has(sellerKey)) storesById.set(sellerKey, listing.sellerId);
     const key = String(listing.productId);
     const rows = grouped.get(key) ?? [];
     rows.push(listing);
     grouped.set(key, rows);
   }
-  const carriersByStore = await loadStoreCarriersByStore([...storeIds]);
+  const [carriersByStore, performanceByStore] = await Promise.all([
+    loadStoreCarriersByStore([...storeIds]),
+    loadStorePerformance([...storesById.values()]),
+  ]);
 
   for (const [productId, rows] of grouped) {
     const product = byId.get(productId);
@@ -93,6 +100,17 @@ export async function attachSellerOffers(
         carriersByStore.get(sellerId) ?? [],
       );
       const country = storeCountryInfo(listing.sellerId);
+      const performance = performanceByStore.get(sellerId) ?? {
+        ratingAverage: Number(listing.sellerId.ratingAverage) || 0,
+        ratingCount: Math.max(0, Number(listing.sellerId.ratingCount) || 0),
+        followers: Math.max(0, Number(listing.sellerId.followerCount) || 0),
+        completedOrders: 0,
+        cancelledOrders: 0,
+        activeProducts: 0,
+        memberSince: listing.sellerId.createdAt
+          ? new Date(listing.sellerId.createdAt).toISOString()
+          : null,
+      };
       return {
         _id: String(listing._id),
         sellerId,
@@ -101,6 +119,7 @@ export async function attachSellerOffers(
         sellerRatingAverage: Number(listing.sellerId.ratingAverage) || 0,
         sellerReviewCount: Number(listing.sellerId.ratingCount) || 0,
         sellerFollowerCount: Number(listing.sellerId.followerCount) || 0,
+        sellerPerformance: performance,
         price: Number(listing.price) || 0,
         availableQuantity: Math.max(0, (Number(listing.quantity) || 0) - (Number(listing.reserved) || 0)),
         condition: listing.condition ?? "new",
@@ -120,7 +139,7 @@ export async function attachSellerOffers(
     product.sellerOffers = offers;
     product.sellerOfferCount = offers.length;
 
-    if (product.hasVariants && Array.isArray(product.variants)) {
+    if (Array.isArray(product.variants) && product.variants.length > 0) {
       product.variants = product.variants.map((variant: any) => {
         const variantId = String(variant.variantId ?? variant._id ?? variant.sku ?? "");
         const variantOffers = offers
@@ -145,6 +164,7 @@ export async function attachSellerOffers(
                   sellerRatingAverage: offer.sellerRatingAverage,
                   sellerReviewCount: offer.sellerReviewCount,
                   sellerFollowerCount: offer.sellerFollowerCount,
+                  sellerPerformance: offer.sellerPerformance,
                   shippingCarriers: offer.shippingCarriers,
                   preferredCarrierIds,
                   deliveryFee: offer.deliveryFee,
@@ -159,11 +179,25 @@ export async function attachSellerOffers(
               }),
           )
           .sort((a: any, b: any) => Number(a.price) - Number(b.price));
-        if (!variantOffers.length) return variant;
+        // A listing with no variant records (root-level offer) applies to every
+        // product variant. Fall back to the store offers so variant products
+        // still expose their store profile and remain purchasable as offers.
+        const fallbackOffers = variantOffers.length
+          ? variantOffers
+          : offers
+              .filter(
+                (offer: any) =>
+                  !Array.isArray(offer.variants) || offer.variants.length === 0,
+              )
+              .map((offer: any) => ({
+                ...offer,
+                sellerListingId: offer.sellerListingId ?? offer._id,
+              }));
+        if (!fallbackOffers.length) return variant;
         if (preserveCanonicalPricing) {
-          return { ...variant, sellerOffers: variantOffers };
+          return { ...variant, sellerOffers: fallbackOffers };
         }
-        const best = variantOffers.find((offer: any) => offer.availableQuantity > 0) ?? variantOffers[0];
+        const best = fallbackOffers.find((offer: any) => offer.availableQuantity > 0) ?? fallbackOffers[0];
         return {
           ...variant,
           price: best.price,
@@ -171,7 +205,7 @@ export async function attachSellerOffers(
           sellerListingId: best.sellerListingId,
           sellerId: best.sellerId,
           sellerName: best.sellerName,
-          sellerOffers: variantOffers,
+          sellerOffers: fallbackOffers,
         };
       });
       if (!preserveCanonicalPricing) {

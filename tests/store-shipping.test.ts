@@ -192,6 +192,50 @@ test("store shipping: country availability mirrors checkout for codes and Englis
   assert.equal(wildcardAbroad.ok, false);
 });
 
+test("store shipping: region matching ignores accents, case and separators", () => {
+  const carrierMatch = selectStoreShipping({
+    store,
+    carriers: [
+      {
+        ...expressCarrier,
+        regionsServed: [
+          { region: "nord ouest", basePrice: 2500, averageDeliveryTime: "2 days" },
+          { region: "Yaoundé", basePrice: 1800, averageDeliveryTime: "3 days" },
+        ],
+      },
+    ],
+    subtotal: 1000,
+    address: { region: "Nord-Ouest", city: "Garoua", country: "CM" },
+  });
+  assert.equal(carrierMatch.ok, true);
+  if (carrierMatch.ok) assert.equal(carrierMatch.shipping.fee, 2500);
+
+  const accentMatch = selectStoreShipping({
+    store,
+    carriers: [
+      {
+        ...expressCarrier,
+        regionsServed: [
+          { region: "Yaoundé", basePrice: 1800, averageDeliveryTime: "3 days" },
+        ],
+      },
+    ],
+    subtotal: 1000,
+    address: { region: "Centre", city: "Yaounde", country: "CM" },
+  });
+  assert.equal(accentMatch.ok, true);
+  if (accentMatch.ok) assert.equal(accentMatch.shipping.fee, 1800);
+
+  const legacyAccent = selectStoreShipping({
+    store: { ...store, deliveryRegions: ["Yaounde", "Nord-Ouest"] },
+    carriers: [],
+    subtotal: 1000,
+    address: { region: "Centre", city: "Yaoundé", country: "CM" },
+  });
+  assert.equal(legacyAccent.ok, true);
+  if (legacyAccent.ok) assert.equal(legacyAccent.shipping.fee, 1500);
+});
+
 test("store shipping: carrier threshold null overrides legacy store threshold", () => {
   const result = selectStoreShipping({
     store,

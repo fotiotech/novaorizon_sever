@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
+import { normalizeRegionKey } from "../utils/store-shipping.js";
 import Carrier from "../models/Carrier.js";
 import Product from "../models/Product.js";
 import SellerListing from "../models/SellerListing.js";
@@ -378,7 +379,7 @@ export async function calculateShippingPrice(
   if (!carrier) throw new AppError("Carrier not found", 404);
 
   const regionDetails: any = carrier.regionsServed.find(
-    (r: any) => r.region.toLowerCase() === region.toLowerCase(),
+    (r: any) => normalizeRegionKey(r.region) === normalizeRegionKey(region),
   );
   if (!regionDetails) {
     throw new AppError(`Region ${region} is not served by this carrier`, 404);

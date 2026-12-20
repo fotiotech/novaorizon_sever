@@ -87,6 +87,23 @@ function clean(value: unknown, max = 200): string {
   return String(value ?? "").trim().slice(0, max);
 }
 
+/**
+ * Canonical region key used only for matching: case/diacritic insensitive,
+ * with hyphens, underscores, slashes and apostrophes treated as spaces. This
+ * lets "Yaoundé" match a legacy "Yaounde" region and "Nord-Ouest" match
+ * "nord ouest" without changing the display names.
+ */
+export function normalizeRegionKey(value: unknown): string {
+  return clean(value, 120)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/['’]/g, " ")
+    .replace(/[-_/]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function toPublicCarrier(carrier: CarrierLike): PublicCarrier {
   const regions = Array.isArray(carrier.regionsServed) ? carrier.regionsServed : [];
   return {
@@ -136,7 +153,7 @@ export function extractCarrierIds(value: unknown, depth = 0): string[] {
 
 export function destinationRegionSet(address: ShippingAddressLike | null | undefined): Set<string> {
   const values = [address?.region, address?.city]
-    .map((value) => clean(value, 120).toLocaleLowerCase())
+    .map((value) => normalizeRegionKey(value))
     .filter(Boolean);
   return new Set(values);
 }
@@ -150,7 +167,7 @@ export function matchCarrierRegion(
   if (destination.size === 0) return null;
   const regions = Array.isArray(carrier.regionsServed) ? carrier.regionsServed : [];
   const exact = regions.find((region) =>
-    destination.has(clean(region?.region, 100).toLocaleLowerCase()),
+    destination.has(normalizeRegionKey(region?.region)),
   );
   if (exact) {
     return {
@@ -160,7 +177,7 @@ export function matchCarrierRegion(
     };
   }
   const wildcard = regions.find((region) =>
-    WILDCARD_REGIONS.has(clean(region?.region, 100).toLocaleLowerCase()),
+    WILDCARD_REGIONS.has(normalizeRegionKey(region?.region)),
   );
   if (!wildcard) return null;
   return {
@@ -329,11 +346,10 @@ export function selectStoreShipping(input: {
     return { ok: false, error: "Enter your delivery city or region to calculate shipping." };
   }
   const allowedRegions = (store.deliveryRegions ?? [])
-    .map((value) => clean(value, 100).toLocaleLowerCase())
+    .map((value) => normalizeRegionKey(value))
     .filter(Boolean);
   const allowed =
-    allowedRegions.includes("all") ||
-    allowedRegions.includes("*") ||
+    allowedRegions.some((region) => WILDCARD_REGIONS.has(region)) ||
     allowedRegions.some((region) => destination.has(region));
   if (!allowed) {
     return {

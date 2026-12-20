@@ -497,11 +497,21 @@ export async function createCheckoutOrder(
       const wantedVariantId = variant ? String(variantIdentity(variant) ?? item.variant) : null;
       const sellerCandidates = productListings
         .map((listing: any) => {
-          const listingVariant = wantedVariantId
-            ? (listing.variants ?? []).find((entry: any) => String(entry.variantId) === wantedVariantId && entry.isActive !== false)
-            : null;
-          if (product.hasVariants && !listingVariant) return null;
-          if (!product.hasVariants && (listing.variants ?? []).length > 0) return null;
+          const listingVariants: any[] = Array.isArray(listing.variants)
+            ? listing.variants
+            : [];
+          const listingHasVariants = listingVariants.length > 0;
+          const listingVariant =
+            wantedVariantId && listingHasVariants
+              ? listingVariants.find(
+                  (entry: any) =>
+                    String(entry.variantId) === wantedVariantId &&
+                    entry.isActive !== false,
+                ) ?? null
+              : null;
+          // Variant-level listing records require a matching product variant.
+          // A root-level listing (no variant records) applies to every variant.
+          if (listingHasVariants && !listingVariant) return null;
           if (item.sellerListingId && String(listing._id) !== String(item.sellerListingId)) return null;
           const price = Number(listingVariant?.price ?? listing.price) || 0;
           const available = Math.max(
