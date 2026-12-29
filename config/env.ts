@@ -50,8 +50,12 @@ function buildEnv() {
     frontendUrl: firstUrl(required("FRONTEND_URL", "http://localhost:3002")),
   /** Back-office origin, used for staff auth emails. */
   adminUrl: firstUrl(read("ADMIN_URL", "http://localhost:3001")),
-    /** Monetbil payout support is opt-in; enabling it can initiate real mobile-money transfers. */
+    /** Monetbil mobile-money collection (enabled by default; requires MONETBIL_SERVICE_KEY). */
+    monetbilEnabled: read("MONETBIL_ENABLED", "true") !== "false",
     monetbilServiceKey: read("MONETBIL_SERVICE_KEY"),
+    monetbilNotifyUrl: read("MONETBIL_NOTIFY_URL"),
+    monetbilNotifyToken: read("MONETBIL_NOTIFY_TOKEN"),
+    /** Monetbil payout support is opt-in; enabling it can initiate real mobile-money transfers. */
     monetbilSecret: read("MONETBIL_SECRET"),
     monetbilDisbursementsEnabled: read("MONETBIL_DISBURSEMENTS_ENABLED") === "true",
     monetbilPayoutServiceKey: read("MONETBIL_PAYOUT_SERVICE_KEY") || read("MONETBIL_SERVICE_KEY"),

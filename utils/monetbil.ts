@@ -2,6 +2,27 @@ import axios from "axios";
 import { env } from "../config/env.js";
 import { AppError } from "../middleware/error.middleware.js";
 
+/** Operators supported by the Monetbil cash-in widget for Cameroon. */
+export const MONETBIL_OPERATORS = [
+  "CM_ORANGEMONEY",
+  "CM_MTNMOBILEMONEY",
+  "CM_EUMM",
+] as const;
+
+/** True when mobile-money collection is enabled and the widget key is present. */
+export function isMonetbilPaymentConfigured(): boolean {
+  return Boolean(env.monetbilEnabled && env.monetbilServiceKey);
+}
+
+/** True when the opt-in marketplace payout credentials are configured. */
+export function isMonetbilPayoutConfigured(): boolean {
+  return Boolean(
+    env.monetbilDisbursementsEnabled &&
+      env.monetbilPayoutServiceKey &&
+      env.monetbilPayoutServiceSecret,
+  );
+}
+
 /**
  * Creates a Monetbil mobile-money payment link for an order.
  * Ported from the storefront's former `lib/monetbil.ts`.
@@ -15,10 +36,19 @@ export async function createMonetbilLink(input: {
   lastName: string;
   email: string;
 }): Promise<string> {
-  const key = process.env.MONETBIL_SERVICE_KEY ?? "";
-  if (!key) throw new AppError("Mobile money is not configured.", 500);
+  if (!env.monetbilEnabled) {
+    throw new AppError("Mobile money payments are currently disabled.", 503);
+  }
+  const key = env.monetbilServiceKey;
+  if (!key) throw new AppError("Mobile money is not configured.", 503);
 
   const appUrl = env.frontendUrl.replace(/\/$/, "");
+  let notifyUrl = env.monetbilNotifyUrl || `${appUrl}/api/payments/monetbil`;
+  if (env.monetbilNotifyToken) {
+    const target = new URL(notifyUrl);
+    target.searchParams.set("token", env.monetbilNotifyToken);
+    notifyUrl = target.toString();
+  }
 
   const response = await axios.post(
     `https://api.monetbil.com/widget/v2.1/${encodeURIComponent(key)}`,
@@ -36,7 +66,7 @@ export async function createMonetbilLink(input: {
       last_name: input.lastName,
       email: input.email,
       return_url: `${appUrl}/checkout/payment/success?payment_ref=${encodeURIComponent(input.orderNumber)}`,
-      notify_url: `${appUrl}/api/payments/monetbil`,
+      notify_url: notifyUrl,
     },
     { timeout: 15_000 },
   );

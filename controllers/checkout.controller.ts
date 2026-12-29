@@ -4,7 +4,11 @@ import { expireUnconfirmedSellerFulfillments } from "../utils/seller-fulfillment
 import { isInsideReturnWindow } from "../utils/return-window.js";
 import { AppError, ValidationError } from "../middleware/error.middleware.js";
 import { consumeRateLimit, getClientIp } from "../utils/rate-limit.js";
-import { createMonetbilLink } from "../utils/monetbil.js";
+import {
+  createMonetbilLink,
+  isMonetbilPaymentConfigured,
+  MONETBIL_OPERATORS,
+} from "../utils/monetbil.js";
 import {
   isDocumentDownload,
   sendInvoiceDocument,
@@ -104,7 +108,7 @@ export async function getOrder(req: Request, res: Response): Promise<void> {
 }
 /* --------------------------- start a payment ---------------------------- */
 
-const OPERATORS = new Set(["CM_MTNMOBILEMONEY", "CM_ORANGEMONEY", "CM_EUMM"]);
+const OPERATORS = new Set<string>(MONETBIL_OPERATORS);
 
 export async function startOrderPayment(
   req: Request,
@@ -116,6 +120,12 @@ export async function startOrderPayment(
 
   if (!OPERATORS.has(operator)) {
     throw new ValidationError({ operator: ["Unsupported mobile money operator"] });
+  }
+  if (!isMonetbilPaymentConfigured()) {
+    throw new AppError(
+      "Mobile money payments are not configured yet. Please contact support.",
+      503,
+    );
   }
 
   const limit = consumeRateLimit(
@@ -140,6 +150,12 @@ export async function startOrderPayment(
     (!actor.userId && order.guestId && String(order.guestId) === String(actor.guestId));
   if (!owns) throw new AppError("Order not found.", 404);
 
+  if (order.paymentMethod !== "MobileMoney") {
+    throw new AppError(
+      "This order was not created for mobile money payment.",
+      409,
+    );
+  }
   if (order.paymentStatus === "paid") {
     throw new AppError("This order is already paid.", 409);
   }

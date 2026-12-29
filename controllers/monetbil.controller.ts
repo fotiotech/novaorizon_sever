@@ -108,6 +108,10 @@ export async function handlePaymentNotification(
     res.status(404).json({ error: "Order not found" });
     return;
   }
+  if (order.paymentMethod && order.paymentMethod !== "MobileMoney") {
+    res.status(400).json({ error: "Order is not a mobile money order" });
+    return;
+  }
 
   const transaction = await checkMonetbilPayment(paymentId);
   if (!transaction) {

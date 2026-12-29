@@ -2,6 +2,12 @@ import type { Request, Response } from "express";
 import PaymentSettings from "../models/PaymentSettings.js";
 import { connection } from "../config/db.js";
 import { ValidationError } from "../middleware/error.middleware.js";
+import {
+  isMonetbilPaymentConfigured,
+  isMonetbilPayoutConfigured,
+  MONETBIL_OPERATORS,
+} from "../utils/monetbil.js";
+import { normalizePaymentSettingsDefaultMethod } from "../utils/payment-policy.js";
 
 const KEY = "payment";
 
@@ -18,12 +24,6 @@ const emptyProvider = () => ({
 });
 
 const DEFAULTS = {
-  cashOnDelivery: {
-    enabled: true,
-    minimumOrder: 0,
-    fee: 0,
-    instructions: "Pay with cash on delivery.",
-  },
   cardPayment: {
     enabled: false,
     provider: "none" as const,
@@ -40,7 +40,7 @@ const DEFAULTS = {
     instructions: "",
   },
   mobileMoney: {
-    enabled: false,
+    enabled: true,
     mtm: emptyProvider(),
     orange: emptyProvider(),
     wave: emptyProvider(),
@@ -48,9 +48,17 @@ const DEFAULTS = {
   },
   currency: "XAF",
   currencySymbol: "CFA",
-  defaultMethod: "cash_on_delivery" as const,
+  defaultMethod: "mobile_money" as const,
   testMode: true,
 };
+
+function monetbilStatus() {
+  return {
+    monetbilReady: isMonetbilPaymentConfigured(),
+    monetbilPayoutReady: isMonetbilPayoutConfigured(),
+    monetbilOperators: [...MONETBIL_OPERATORS],
+  };
+}
 
 function serializeProvider(p: any) {
   const base = emptyProvider();
@@ -70,15 +78,9 @@ function serializeProvider(p: any) {
 }
 
 function serialize(doc: any) {
-  if (!doc) return DEFAULTS;
+  if (!doc) return { ...DEFAULTS, ...monetbilStatus() };
   const o = typeof doc.toObject === "function" ? doc.toObject() : doc;
   return {
-    cashOnDelivery: {
-      enabled: !!o.cashOnDelivery?.enabled,
-      minimumOrder: Number(o.cashOnDelivery?.minimumOrder ?? 0),
-      fee: Number(o.cashOnDelivery?.fee ?? 0),
-      instructions: o.cashOnDelivery?.instructions ?? "",
-    },
     cardPayment: {
       enabled: !!o.cardPayment?.enabled,
       provider: o.cardPayment?.provider ?? "none",
@@ -96,7 +98,9 @@ function serialize(doc: any) {
       instructions: o.bankTransfer?.instructions ?? "",
     },
     mobileMoney: {
-      enabled: !!o.mobileMoney?.enabled,
+      // Monetbil mobile money is always available at checkout once the server
+      // is configured; the legacy provider cards are retained for reporting.
+      enabled: true,
       mtm: serializeProvider(o.mobileMoney?.mtm),
       orange: serializeProvider(o.mobileMoney?.orange),
       wave: serializeProvider(o.mobileMoney?.wave),
@@ -104,8 +108,9 @@ function serialize(doc: any) {
     },
     currency: o.currency ?? "XAF",
     currencySymbol: o.currencySymbol ?? "CFA",
-    defaultMethod: o.defaultMethod ?? "cash_on_delivery",
+    defaultMethod: normalizePaymentSettingsDefaultMethod(o.defaultMethod),
     testMode: !!o.testMode,
+    ...monetbilStatus(),
   };
 }
 
@@ -140,26 +145,12 @@ export async function updatePaymentSettings(
   const input = req.body ?? {};
   const patch: Record<string, any> = {};
 
-  if (input.cashOnDelivery) {
-    const c = input.cashOnDelivery;
-    const min = Number(c.minimumOrder ?? 0);
-    const fee = Number(c.fee ?? 0);
-    if (!Number.isFinite(min) || min < 0) {
-      throw new ValidationError({
-        "cashOnDelivery.minimumOrder": ["Must be non-negative"],
-      });
-    }
-    if (!Number.isFinite(fee) || fee < 0) {
-      throw new ValidationError({
-        "cashOnDelivery.fee": ["Must be non-negative"],
-      });
-    }
-    patch.cashOnDelivery = {
-      enabled: !!c.enabled,
-      minimumOrder: min,
-      fee,
-      instructions: String(c.instructions ?? "").trim(),
-    };
+  if (input.cashOnDelivery !== undefined) {
+    throw new ValidationError({
+      cashOnDelivery: [
+        "Cash on delivery has been removed. Mobile money (Monetbil) is the only checkout payment method.",
+      ],
+    });
   }
   if (input.cardPayment) {
     const c = input.cardPayment;
@@ -189,7 +180,8 @@ export async function updatePaymentSettings(
   if (input.mobileMoney) {
     const m = input.mobileMoney;
     patch.mobileMoney = {
-      enabled: !!m.enabled,
+      // Mobile money cannot be disabled: Monetbil is the checkout payment path.
+      enabled: true,
       mtm: providerPatch(m.mtm),
       orange: providerPatch(m.orange),
       wave: providerPatch(m.wave),
@@ -205,21 +197,18 @@ export async function updatePaymentSettings(
     patch.currencySymbol = String(input.currencySymbol ?? "CFA").trim();
   }
   if (input.defaultMethod !== undefined) {
-    const allowed = [
-      "cash_on_delivery",
-      "card",
-      "bank_transfer",
-      "mobile_money",
-    ];
-    patch.defaultMethod = allowed.includes(input.defaultMethod)
-      ? input.defaultMethod
-      : "cash_on_delivery";
+    patch.defaultMethod = normalizePaymentSettingsDefaultMethod(input.defaultMethod);
   }
   if (input.testMode !== undefined) patch.testMode = !!input.testMode;
 
+  // Avoid conflicting $set paths when a full mobileMoney object is patched.
+  if (!patch.mobileMoney) patch["mobileMoney.enabled"] = true;
   const updated = await PaymentSettings.findOneAndUpdate(
     { key: KEY },
-    { $set: patch, $setOnInsert: { key: KEY } },
+    {
+      $set: patch,
+      $setOnInsert: { key: KEY },
+    },
     { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true },
   ).lean();
 

@@ -14,13 +14,7 @@ export interface MobileMoneyProviderConfig {
 
 export interface IPaymentSettings {
   key: string;
-  cashOnDelivery: {
-    enabled: boolean;
-    minimumOrder: number;
-    fee: number;
-    instructions: string;
-  };
-  cardPayment: {
+    cardPayment: {
     enabled: boolean;
     provider: "stripe" | "paystack" | "flutterwave" | "none";
     publicKey: string;
@@ -44,7 +38,7 @@ export interface IPaymentSettings {
   };
   currency: string;
   currencySymbol: string;
-  defaultMethod: "cash_on_delivery" | "card" | "bank_transfer" | "mobile_money";
+  defaultMethod: "card" | "bank_transfer" | "mobile_money";
   testMode: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -91,13 +85,6 @@ const PaymentSettingsSchema = new Schema<
   {
     key: { type: String, required: true, unique: true, default: "payment" },
 
-    cashOnDelivery: {
-      enabled: { type: Boolean, default: true },
-      minimumOrder: { type: Number, default: 0, min: 0 },
-      fee: { type: Number, default: 0, min: 0 },
-      instructions: { type: String, default: "" },
-    },
-
     cardPayment: {
       enabled: { type: Boolean, default: false },
       provider: {
@@ -124,7 +111,7 @@ const PaymentSettingsSchema = new Schema<
     },
 
     mobileMoney: {
-      enabled: { type: Boolean, default: false },
+      enabled: { type: Boolean, default: true },
       mtm: { type: ProviderSchema, default: emptyProvider },
       orange: { type: ProviderSchema, default: emptyProvider },
       wave: { type: ProviderSchema, default: emptyProvider },
@@ -135,8 +122,8 @@ const PaymentSettingsSchema = new Schema<
     currencySymbol: { type: String, default: "CFA" },
     defaultMethod: {
       type: String,
-      enum: ["cash_on_delivery", "card", "bank_transfer", "mobile_money"],
-      default: "cash_on_delivery",
+      enum: ["card", "bank_transfer", "mobile_money"],
+      default: "mobile_money",
     },
     testMode: { type: Boolean, default: true },
   },

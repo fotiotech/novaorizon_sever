@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import Product from "../models/Product.js";
 import SellerListing from "../models/SellerListing.js";
 import Order from "../models/Order.js";
+import { isSupportedCheckoutPaymentMethod } from "./payment-policy.js";
 import Shipping from "../models/Shipping.js";
 import Address from "../models/Address.js";
 import Carrier from "../models/Carrier.js";
@@ -155,7 +156,6 @@ export interface CheckoutActor {
   name?: string | null;
 }
 
-const PAYMENT_METHODS = new Set(["MobileMoney", "PayPal", "CashOnDelivery"]);
 const MAX_ITEMS = 50;
 const MAX_QTY = 99;
 
@@ -356,7 +356,7 @@ export async function createCheckoutOrder(
     }
 
     const paymentMethod = clean(input.paymentMethod, 40);
-    if (!PAYMENT_METHODS.has(paymentMethod)) {
+    if (!isSupportedCheckoutPaymentMethod(paymentMethod)) {
       return { success: false, error: "Unsupported payment method." };
     }
 
@@ -626,12 +626,6 @@ export async function createCheckoutOrder(
       });
     }
 
-    if (fulfillmentBySeller.size > 0 && paymentMethod !== "CashOnDelivery") {
-      return {
-        success: false,
-        error: "Seller listings currently support seller-coordinated cash on delivery only.",
-      };
-    }
     if (fulfillmentBySeller.size > 0 && legacyLineCount > 0) {
       return {
         success: false,
@@ -642,7 +636,7 @@ export async function createCheckoutOrder(
     if (fulfillmentBySeller.size > 0 && !customerPhone) {
       return {
         success: false,
-        error: "Add a phone number so the seller can coordinate COD delivery.",
+        error: "Add a phone number so the store can coordinate delivery.",
       };
     }
 
@@ -739,13 +733,13 @@ export async function createCheckoutOrder(
         itemIndexes: group.itemIndexes,
         status: "awaiting_seller_confirmation" as const,
         confirmationDeadline: new Date(Date.now() + sellerConfirmationTimeoutMs()),
-        codStatus: "cash_due" as const,
+        codStatus: paymentMethod === "CashOnDelivery" ? ("cash_due" as const) : ("not_collected" as const),
         subtotal: group.subtotal,
         deliveryFee: group.deliveryFee,
         codAmount,
         payment: {
           method: paymentMethod,
-          status: paymentMethod === "CashOnDelivery" ? "cod_pending" as const : "pending" as const,
+          status: paymentMethod === "CashOnDelivery" ? ("cod_pending" as const) : ("pending" as const),
           amount: codAmount,
           currency: "XAF" as const,
           provider: paymentMethod === "MobileMoney" ? "monetbil" : null,
@@ -908,9 +902,7 @@ export async function createCheckoutOrder(
       shippingCost,
       discount,
       total,
-      paymentStatus: sellerFulfillments.length > 0 && paymentMethod === "CashOnDelivery"
-        ? "cod_pending"
-        : "pending",
+      paymentStatus: "pending",
       paymentMethod,
       paymentMethodId,
       paymentPhone: clean(input.paymentPhone, 24).replace(/[^\d+]/g, "") || null,

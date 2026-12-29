@@ -258,7 +258,7 @@ export async function initiateSellerPayout(req: Request, res: Response): Promise
   if (group.legacyReadOnly) throw new AppError("Legacy payments cannot be paid out from imported order totals.", 409);
   const paymentMethod = String(group.payment?.method ?? order.paymentMethod).toLowerCase().replace(/[^a-z]/g, "");
   if (paymentMethod === "cashondelivery") {
-    throw new AppError("COD is paid directly to the store and is not disbursed by Monetbil.", 409);
+    throw new AppError("Legacy cash-on-delivery orders were paid directly to the store and are not disbursed by Monetbil.", 409);
   }
   if (paymentMethod !== "mobilemoney" || group.payment?.provider !== "monetbil") {
     throw new AppError("This store payment is not eligible for a Monetbil withdrawal.", 409);
